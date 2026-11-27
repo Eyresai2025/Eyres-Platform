@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:085a78c9-5a63-4955-8a14-1ebc59d1b93f",
+  "serialNumber": "urn:uuid:595df527-2f94-485e-a67b-d83907a9a07e",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-09-28T10:54:50+00:00",
+    "timestamp": "2026-11-27T11:53:08+00:00",
     "component": {
       "type": "application",
       "name": "EYRES AI Inspection Platform",
@@ -17,11 +17,31 @@
       },
       {
         "name": "eyres:platform",
-        "value": "Windows-10-10.0.26200-SP0"
+        "value": "Windows-10-10.0.26300-SP0"
       }
     ]
   },
   "components": [
+    {
+      "type": "library",
+      "name": "anyio",
+      "version": "4.12.1",
+      "bom-ref": "pkg:pypi/anyio@4.12.1",
+      "purl": "pkg:pypi/anyio@4.12.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
     {
       "type": "library",
       "name": "arena-api",
@@ -204,6 +224,26 @@
     },
     {
       "type": "library",
+      "name": "et_xmlfile",
+      "version": "2.0.0",
+      "bom-ref": "pkg:pypi/et-xmlfile@2.0.0",
+      "purl": "pkg:pypi/et-xmlfile@2.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "filelock",
       "version": "3.32.3",
       "bom-ref": "pkg:pypi/filelock@3.32.3",
@@ -304,6 +344,66 @@
     },
     {
       "type": "library",
+      "name": "h11",
+      "version": "0.16.0",
+      "bom-ref": "pkg:pypi/h11@0.16.0",
+      "purl": "pkg:pypi/h11@0.16.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "httpcore",
+      "version": "1.0.9",
+      "bom-ref": "pkg:pypi/httpcore@1.0.9",
+      "purl": "pkg:pypi/httpcore@1.0.9",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "httpx",
+      "version": "0.28.1",
+      "bom-ref": "pkg:pypi/httpx@0.28.1",
+      "purl": "pkg:pypi/httpx@0.28.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "idna",
       "version": "3.19",
       "bom-ref": "pkg:pypi/idna@3.19",
@@ -319,6 +419,26 @@
         {
           "name": "eyres:direct-dependency",
           "value": "true"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ImageIO",
+      "version": "2.38.2",
+      "bom-ref": "pkg:pypi/imageio@2.38.2",
+      "purl": "pkg:pypi/imageio@2.38.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-2-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
         }
       ]
     },
@@ -379,6 +499,26 @@
         {
           "name": "eyres:direct-dependency",
           "value": "true"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lazy-loader",
+      "version": "0.6",
+      "bom-ref": "pkg:pypi/lazy-loader@0.6",
+      "purl": "pkg:pypi/lazy-loader@0.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
         }
       ]
     },
@@ -484,6 +624,166 @@
     },
     {
       "type": "library",
+      "name": "nvidia-cublas-cu12",
+      "version": "12.9.0.13",
+      "bom-ref": "pkg:pypi/nvidia-cublas-cu12@12.9.0.13",
+      "purl": "pkg:pypi/nvidia-cublas-cu12@12.9.0.13",
+      "licenses": [
+        {
+          "license": {
+            "name": "LicenseRef-NVIDIA-Proprietary"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nvidia-cuda-runtime-cu12",
+      "version": "12.9.37",
+      "bom-ref": "pkg:pypi/nvidia-cuda-runtime-cu12@12.9.37",
+      "purl": "pkg:pypi/nvidia-cuda-runtime-cu12@12.9.37",
+      "licenses": [
+        {
+          "license": {
+            "name": "NVIDIA Proprietary Software"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nvidia-cudnn-cu12",
+      "version": "9.9.0.52",
+      "bom-ref": "pkg:pypi/nvidia-cudnn-cu12@9.9.0.52",
+      "purl": "pkg:pypi/nvidia-cudnn-cu12@9.9.0.52",
+      "licenses": [
+        {
+          "license": {
+            "name": "NVIDIA Proprietary Software"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nvidia-cufft-cu12",
+      "version": "11.4.0.6",
+      "bom-ref": "pkg:pypi/nvidia-cufft-cu12@11.4.0.6",
+      "purl": "pkg:pypi/nvidia-cufft-cu12@11.4.0.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "NVIDIA Proprietary Software"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nvidia-curand-cu12",
+      "version": "10.3.10.19",
+      "bom-ref": "pkg:pypi/nvidia-curand-cu12@10.3.10.19",
+      "purl": "pkg:pypi/nvidia-curand-cu12@10.3.10.19",
+      "licenses": [
+        {
+          "license": {
+            "name": "NVIDIA Proprietary Software"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nvidia-cusolver-cu12",
+      "version": "11.7.4.40",
+      "bom-ref": "pkg:pypi/nvidia-cusolver-cu12@11.7.4.40",
+      "purl": "pkg:pypi/nvidia-cusolver-cu12@11.7.4.40",
+      "licenses": [
+        {
+          "license": {
+            "name": "NVIDIA Proprietary Software"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nvidia-cusparse-cu12",
+      "version": "12.5.9.5",
+      "bom-ref": "pkg:pypi/nvidia-cusparse-cu12@12.5.9.5",
+      "purl": "pkg:pypi/nvidia-cusparse-cu12@12.5.9.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "NVIDIA Proprietary Software"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nvidia-nvjitlink-cu12",
+      "version": "12.9.86",
+      "bom-ref": "pkg:pypi/nvidia-nvjitlink-cu12@12.9.86",
+      "purl": "pkg:pypi/nvidia-nvjitlink-cu12@12.9.86",
+      "licenses": [
+        {
+          "license": {
+            "name": "LicenseRef-NVIDIA-Proprietary"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "opencv-python",
       "version": "4.9.0.80",
       "bom-ref": "pkg:pypi/opencv-python@4.9.0.80",
@@ -504,6 +804,46 @@
     },
     {
       "type": "library",
+      "name": "openpyxl",
+      "version": "3.1.5",
+      "bom-ref": "pkg:pypi/openpyxl@3.1.5",
+      "purl": "pkg:pypi/openpyxl@3.1.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "opt-einsum",
+      "version": "3.3.0",
+      "bom-ref": "pkg:pypi/opt-einsum@3.3.0",
+      "purl": "pkg:pypi/opt-einsum@3.3.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "packaging",
       "version": "26.3",
       "bom-ref": "pkg:pypi/packaging@26.3",
@@ -519,6 +859,26 @@
         {
           "name": "eyres:direct-dependency",
           "value": "true"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "paddlepaddle-gpu",
+      "version": "3.0.0.dev20250717",
+      "bom-ref": "pkg:pypi/paddlepaddle-gpu@3.0.0.dev20250717",
+      "purl": "pkg:pypi/paddlepaddle-gpu@3.0.0.dev20250717",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache Software License"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
         }
       ]
     },
@@ -572,6 +932,66 @@
         {
           "license": {
             "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "polars",
+      "version": "2.1.0",
+      "bom-ref": "pkg:pypi/polars@2.1.0",
+      "purl": "pkg:pypi/polars@2.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Copyright (c) 2025 Ritchie Vink\nCopyright (c) 2024 (Some portions) NVIDIA CORPORATION & AFFILIATES. All rights reserved.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "polars-runtime-32",
+      "version": "2.1.0",
+      "bom-ref": "pkg:pypi/polars-runtime-32@2.1.0",
+      "purl": "pkg:pypi/polars-runtime-32@2.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT License"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "protobuf",
+      "version": "6.33.4",
+      "bom-ref": "pkg:pypi/protobuf@6.33.4",
+      "purl": "pkg:pypi/protobuf@6.33.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "3-Clause BSD License"
           }
         }
       ],
@@ -984,6 +1404,26 @@
     },
     {
       "type": "library",
+      "name": "safetensors",
+      "version": "0.7.0",
+      "bom-ref": "pkg:pypi/safetensors@0.7.0",
+      "purl": "pkg:pypi/safetensors@0.7.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache Software License"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "sahi",
       "version": "0.11.19",
       "bom-ref": "pkg:pypi/sahi@0.11.19",
@@ -999,6 +1439,26 @@
         {
           "name": "eyres:direct-dependency",
           "value": "true"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "scikit-image",
+      "version": "0.26.0",
+      "bom-ref": "pkg:pypi/scikit-image@0.26.0",
+      "purl": "pkg:pypi/scikit-image@0.26.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Files: *\n Copyright: 2009-2022 the scikit-image team\n License: BSD-3-Clause\n\n Files: doc/source/themes/scikit-image/layout.html\n Copyright: 2007-2010 the Sphinx team\n License: BSD-3-Clause\n\n Files: skimage/feature/_canny.py\n        skimage/filters/edges.py\n        skimage/filters/_rank_order.py\n    "
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
         }
       ]
     },
@@ -1164,6 +1624,26 @@
     },
     {
       "type": "library",
+      "name": "tifffile",
+      "version": "2026.3.3",
+      "bom-ref": "pkg:pypi/tifffile@2026.3.3",
+      "purl": "pkg:pypi/tifffile@2026.3.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "eyres:direct-dependency",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "torch",
       "version": "2.11.0+cu128",
       "bom-ref": "pkg:pypi/torch@2.11.0+cu128",
@@ -1285,9 +1765,9 @@
     {
       "type": "library",
       "name": "ultralytics",
-      "version": "8.3.39",
-      "bom-ref": "pkg:pypi/ultralytics@8.3.39",
-      "purl": "pkg:pypi/ultralytics@8.3.39",
+      "version": "8.4.46",
+      "bom-ref": "pkg:pypi/ultralytics@8.4.46",
+      "purl": "pkg:pypi/ultralytics@8.4.46",
       "licenses": [
         {
           "license": {

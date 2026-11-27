@@ -33,8 +33,8 @@ from PyQt6.QtWidgets import (
 )
 
 from app_core.audit import record_audit_event
-from db import Database
 from ui.qt6 import BREAKPOINTS, asset_path, crossfade_stack
+from ui.qt6.responsive import PageViewport
 from .google_auth import (
     GoogleAuthError,
     prepare_google_auth,
@@ -134,7 +134,7 @@ class LoginWindow(QWidget):
 
     def __init__(self, on_login_success=None):
         super().__init__()
-        self.db = Database()
+        self.db = None
         self.on_login_success = on_login_success
         self.google_auth_result.connect(self._handle_google_auth_result)
         self._google_auth_running = False
@@ -143,7 +143,7 @@ class LoginWindow(QWidget):
 
         self.setObjectName("authWindow")
         self.setWindowTitle("EYRES AI Inspection Platform - Login")
-        self.setMinimumSize(900, 560)
+        self.setMinimumSize(620, 400)
 
         icon = asset_path("app.ico")
         if icon.is_file():
@@ -177,10 +177,11 @@ class LoginWindow(QWidget):
 
         brand_layout.addStretch(1)
 
-        # Approved clean layout: no lower-left footer text.
-        self.brand_footer = QWidget()
-        self.brand_footer.setVisible(False)
-
+        # Approved clean layout: no lower-left footer widget is created.
+        # IMPORTANT:
+        # A previous implementation created a parentless QWidget here and later
+        # toggled it visible in _update_responsive_state(). On Windows that
+        # orphan widget became a second blank top-level application window.
         root.addWidget(self.brand_panel, 11)
 
         self.login_side = QFrame()
@@ -218,7 +219,8 @@ class LoginWindow(QWidget):
         side_layout.addWidget(self.card, 0, Qt.AlignmentFlag.AlignHCenter)
         side_layout.addStretch(1)
 
-        root.addWidget(self.login_side, 9)
+        self.login_viewport = PageViewport(self.login_side)
+        root.addWidget(self.login_viewport, 9)
 
 
     def _build_brand_header(self) -> QWidget:
@@ -565,6 +567,30 @@ class LoginWindow(QWidget):
         return host
 
 
+    def _get_db(self):
+        """Create the database wrapper only when authentication needs it.
+
+        Importing db.py initializes the shared MongoDB singleton, so doing that
+        at module import time delays the first paint of the Login window.
+        """
+        if self.db is None:
+            from db import Database
+            self.db = Database()
+        return self.db
+
+    def set_workspace_loading(self, loading: bool):
+        """Keep Login visible while the lightweight application shell opens."""
+        loading = bool(loading)
+        self.login_btn.setEnabled(not loading)
+        self.google_btn.setEnabled(not loading and not self._google_auth_running)
+        self.login_btn.setText("Opening workspace…" if loading else "Log in securely")
+        self.username.setEnabled(not loading)
+        self.password_field.setEnabled(not loading)
+        if loading:
+            self.setCursor(Qt.CursorShape.WaitCursor)
+        else:
+            self.unsetCursor()
+
     # ------------------------------------------------------------------
     # RESPONSIVE BEHAVIOUR
     # ------------------------------------------------------------------
@@ -573,13 +599,12 @@ class LoginWindow(QWidget):
         self._update_responsive_state()
 
     def _update_responsive_state(self):
-        compact = self.width() < BREAKPOINTS["compact_width"]
+        compact = self.width() < BREAKPOINTS["compact_width"] or self.height() < 600
         short = self.height() < BREAKPOINTS["short_height"]
 
         if compact != self._compact_mode:
             self._compact_mode = compact
             self.brand_content.setVisible(not compact)
-            self.brand_footer.setVisible(not compact)
 
             root = self.layout()
             if compact:
@@ -588,7 +613,7 @@ class LoginWindow(QWidget):
                 self.brand_panel.setMaximumWidth(0)
                 self.brand_panel.setMinimumWidth(0)
                 self.brand_panel.hide()
-                self.login_side.layout().setContentsMargins(24, 80, 24, 24)
+                self.login_side.layout().setContentsMargins(16, 20, 16, 20)
             else:
                 self.brand_panel.show()
                 self.brand_panel.setMaximumWidth(16777215)
@@ -736,24 +761,25 @@ class LoginWindow(QWidget):
             return
 
         try:
-            user = self.db.get_user_by_provider_identity("google", identity.provider_user_id)
+            db = self._get_db()
+            user = db.get_user_by_provider_identity("google", identity.provider_user_id)
 
             if user is None:
                 if not identity.verified_email:
                     raise GoogleAuthError("Google did not verify this email address.")
-                user = self.db.get_user_by_email(identity.email)
+                user = db.get_user_by_email(identity.email)
                 if user is not None:
-                    self.db.link_provider_identity(
+                    db.link_provider_identity(
                         user.get("username", ""),
                         "google",
                         identity.provider_user_id,
                         identity.email,
                     )
-                    user = self.db.get_user_by_provider_identity(
+                    user = db.get_user_by_provider_identity(
                         "google", identity.provider_user_id
                     )
                 else:
-                    user = self.db.create_google_user(
+                    user = db.create_google_user(
                         identity.email, identity.name, identity.provider_user_id
                     )
 
@@ -765,15 +791,17 @@ class LoginWindow(QWidget):
                 )
 
             if self.on_login_success:
+                self.set_workspace_loading(True)
                 self.on_login_success(user)
-                self.close()
             else:
+                self.set_workspace_loading(False)
                 QMessageBox.information(
                     self,
                     "Success",
                     f"Welcome, {user.get('username', identity.email)}!",
                 )
         except Exception as exc:
+            self.set_workspace_loading(False)
             record_audit_event(
                 "google_login_error",
                 actor=identity.email,
@@ -791,7 +819,7 @@ class LoginWindow(QWidget):
             return
 
         try:
-            user = self.db.find_user(username, password)
+            user = self._get_db().find_user(username, password)
         except Exception as exc:
             record_audit_event(
                 "login_error",
@@ -817,10 +845,12 @@ class LoginWindow(QWidget):
             return
 
         if self.on_login_success:
-            self.hide()
+            self.set_workspace_loading(True)
+            # The controller will hide/delete this window only after the shell
+            # has been created and shown successfully.
             self.on_login_success(user)
-            self.close()
         else:
+            self.set_workspace_loading(False)
             QMessageBox.information(self, "Success", f"Welcome, {username}!")
 
     def handle_forgot_next(self):
@@ -830,7 +860,7 @@ class LoginWindow(QWidget):
             return
 
         try:
-            question = self.db.get_security_question(username)
+            question = self._get_db().get_security_question(username)
         except Exception:
             QMessageBox.critical(
                 self,
@@ -860,11 +890,11 @@ class LoginWindow(QWidget):
             )
             return
 
-        if not self.db.verify_security_answer(username, answer):
+        if not self._get_db().verify_security_answer(username, answer):
             QMessageBox.warning(self, "Reset password", "Incorrect security answer.")
             return
 
-        self.db.update_password(username, new_password)
+        self._get_db().update_password(username, new_password)
         QMessageBox.information(self, "Reset password", "Password updated.")
 
         self.username.setText(username)

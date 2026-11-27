@@ -185,6 +185,17 @@ def _draw_vector(name: str, color: QColor, size: int = 28) -> QPixmap:
         p.drawArc(r(.28*s,.28*s,.44*s,.44*s), -55*16, 110*16)
         p.drawEllipse(r(.45*s,.45*s,.10*s,.10*s))
 
+    elif name == "demo":
+        p.drawRoundedRect(r(.16*s,.20*s,.68*s,.52*s), .06*s,.06*s)
+        path = QPainterPath()
+        path.moveTo(.43*s,.35*s)
+        path.lineTo(.64*s,.46*s)
+        path.lineTo(.43*s,.57*s)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(QtCore.QPointF(.38*s,.80*s), QtCore.QPointF(.62*s,.80*s))
+        p.drawLine(QtCore.QPointF(.50*s,.72*s), QtCore.QPointF(.50*s,.80*s))
+
     elif name in {"measurement", "roi"}:
         p.drawEllipse(r(.19*s,.19*s,.62*s,.62*s))
         p.drawLine(QtCore.QPointF(.50*s,.13*s), QtCore.QPointF(.50*s,.87*s))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+import importlib
 
 from dataclasses import dataclass
 
@@ -15,22 +16,11 @@ from PyQt6.QtWidgets import (
 
 from app_core.audit import record_audit_event
 from app_core.rbac import ROLE_LABELS, SessionUser, can_access
-from pages.dashboard.page_qt6 import DashboardPageQt6
-from pages.machines.page_qt6 import MachinesPageQt6
-from pages.projects.page_qt6 import ProjectsPageQt6
-from pages.capture.page_qt6 import CapturePageQt6
-from pages.annotation.page_qt6 import AnnotationPageQt6
-from pages.augmentation.page_qt6 import AugmentationPageQt6
-from pages.training.page_qt6 import TrainingPageQt6
-from pages.live.page_qt6 import LivePageQt6
-from pages.plc.page_qt6 import PLCPageQt6
-from pages.users.page_qt6 import UserManagementPageQt6
-from pages.maintenance.page_qt6 import SystemMaintenancePageQt6
-from pages.diagnostics.page_qt6 import ApplicationDiagnosticsPageQt6
 from .animations import fade_in
 from .assets import asset_path
 from .icons import icon, icon_pixmap
 from .widgets import NavButton, PulseDot, SpinButton, ToastOverlay
+from .responsive import PageViewport, compact_shell
 
 
 @dataclass(frozen=True)
@@ -52,12 +42,36 @@ PAGE_SPECS = (
     PageSpec("augmentation", "Augmentation Tool", "Prepare robust training data with controlled transformations", "augmentation", "augmentation"),
     PageSpec("training", "Model Training", "Configure and run production model training workflows", "training", "training"),
     PageSpec("live", "Live", "Run camera inference, review inspection results and monitor the active inspection session", "live", "live"),
+    PageSpec("ocr", "OCR Inspection", "Detect, recognize and review text from images", "annotation", "annotation"),
     PageSpec("measurement", "Measurement Studio", "Calibrated dimensional inspection and measurement workflows", "measurement", "roi", "measurements"),
     PageSpec("plc", "PLC Live", "Guided PLC connection, tag selection and live monitoring", "plc", "plc", "admin"),
+    PageSpec("demo", "Demo Inspection", "Configure source, models and parameters, run inspection, then review results", "demo", "live", "admin"),
     PageSpec("users", "User Management", "Manage accounts, roles, access and account security", "users", "user_management", "admin"),
     PageSpec("maintenance", "System Maintenance", "Health checks, verified backups and dependency reporting", "maintenance", "system_maintenance", "admin"),
     PageSpec("diagnostics", "Application Diagnostics", "Review application events and create privacy-safe support reports", "diagnostics", "diagnostics", "admin"),
 )
+
+
+# Feature pages are intentionally NOT imported at module import time.
+# Importing Capture, Demo, Training, PLC, etc. can load camera SDKs, AI
+# frameworks and database helpers. They are imported only on first navigation.
+PAGE_LOADERS = {
+    "dashboard": ("pages.dashboard.page_qt6", "DashboardPageQt6", "dashboard"),
+    "machines": ("pages.machines.page_qt6", "MachinesPageQt6", "machines_page"),
+    "projects": ("pages.projects.page_qt6", "ProjectsPageQt6", "projects_page"),
+    "capture": ("pages.capture.page_qt6", "CapturePageQt6", "capture_page"),
+    "annotation": ("pages.annotation.page_qt6", "AnnotationPageQt6", "annotation_page"),
+    "augmentation": ("pages.augmentation.page_qt6", "AugmentationPageQt6", "augmentation_page"),
+    "training": ("pages.training.page_qt6", "TrainingPageQt6", "training_page"),
+    "live": ("pages.live.page_qt6", "LivePageQt6", "live_page"),
+    "ocr": ("pages.ocr.page_qt6", "OCRStudioPageQt6", "ocr_page"),
+    "measurement": ("pages.measurement.page_qt6", "MeasurementStudioPageQt6", "measurement_page"),
+    "plc": ("pages.plc.page_qt6", "PLCPageQt6", "plc_page"),
+    "demo": ("pages.demo.page_qt6", "DemoInspectionPageQt6", "demo_page"),
+    "users": ("pages.users.page_qt6", "UserManagementPageQt6", "users_page"),
+    "maintenance": ("pages.maintenance.page_qt6", "SystemMaintenancePageQt6", "maintenance_page"),
+    "diagnostics": ("pages.diagnostics.page_qt6", "ApplicationDiagnosticsPageQt6", "diagnostics_page"),
+}
 
 
 class CollapseButton(QPushButton):
@@ -232,10 +246,36 @@ class SidebarWidget(QFrame):
             button.set_compact(compact)
         self.logout.setText("" if compact else "  Logout")
         self.logout.setToolTip("Logout" if compact else "")
-        self.logout.setStyleSheet(
-            "QPushButton{background:#FFF4F6;color:#C73750;border:1px solid #FFD9E0;border-radius:11px;padding:0;}"
-            "QPushButton:hover{background:#FFECEF;}" if compact else ""
+        self.logout.setIconSize(
+            QtCore.QSize(22, 22) if compact else QtCore.QSize(20, 20)
         )
+
+        if compact:
+            # In compact mode the button has no text, so explicitly center the
+            # power icon.  The previous style inherited the expanded
+            # text-align:left rule, which made the icon look clipped/off-centre.
+            self.logout.setStyleSheet("""
+            QPushButton#LogoutButton {
+                background:#FFF4F6;
+                color:#C73750;
+                border:1px solid #FFD9E0;
+                border-radius:11px;
+                padding:0;
+                margin:0;
+                text-align:center;
+            }
+            QPushButton#LogoutButton:hover {
+                background:#FFECEF;
+                border-color:#FFC8D2;
+            }
+            QPushButton#LogoutButton:pressed {
+                background:#FFE2E8;
+            }
+            """)
+        else:
+            # Clear the compact override so the normal full-width sidebar style
+            # from _apply_style() is used again.
+            self.logout.setStyleSheet("")
 
     def set_active(self, key: str):
         for page_key, button in self.buttons.items():
@@ -260,6 +300,8 @@ class ProfileButton(QFrame):
         layout.addWidget(avatar)
         copy = QVBoxLayout(); copy.setSpacing(1)
         name = QLabel(user.username, objectName="HeaderUser")
+        name.setMaximumWidth(155)
+        name.setToolTip(user.username)
         role = QLabel(ROLE_LABELS.get(user.role, user.role), objectName="HeaderRole")
         copy.addWidget(name); copy.addWidget(role)
         layout.addLayout(copy)
@@ -356,15 +398,19 @@ class HeaderBar(QFrame):
         self.setFixedHeight(82)
         root = QHBoxLayout(self)
         root.setContentsMargins(28, 0, 28, 0)
+        self._header_layout = root
         root.setSpacing(10)
 
         copy = QVBoxLayout(); copy.setSpacing(2)
         self.title = QLabel("Dashboard", objectName="PageTitle")
         self.subtitle = QLabel("Inspection operations and system readiness", objectName="PageSubtitle")
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.subtitle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         copy.addWidget(self.title); copy.addWidget(self.subtitle)
         root.addLayout(copy, 1)
 
         ready = QFrame(objectName="ReadyPill")
+        self._ready_pill = ready
         ready.setFixedHeight(34)
         ready.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
         rl = QHBoxLayout(ready); rl.setContentsMargins(8,0,10,0); rl.setSpacing(2)
@@ -391,8 +437,16 @@ class HeaderBar(QFrame):
         self._popup = None
         self._popup_closed_at = 0.0
 
+    def set_compact(self, compact: bool):
+        self.setFixedHeight(60 if compact else 82)
+        self._header_layout.setContentsMargins(12 if compact else 28, 0, 12 if compact else 28, 0)
+        self.subtitle.setVisible(not compact)
+        self._ready_pill.setVisible(not compact or self.width() >= 850)
+
     def set_page(self, title: str, subtitle: str):
         self.title.setText(title); self.subtitle.setText(subtitle)
+        self.title.setToolTip(title)
+        self.subtitle.setToolTip(subtitle)
 
     def set_ready_text(self, text: str):
         self.ready_text.setText(str(text or "PLATFORM READY"))
@@ -459,6 +513,67 @@ class PlaceholderPage(QWidget):
         """)
 
 
+class PageLoadingView(QWidget):
+    """Inline loading surface used while a lazily imported page is created."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("Qt6PageLoading")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addStretch(1)
+
+        card = QFrame(objectName="PageLoadingCard")
+        card.setMaximumWidth(520)
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(34, 30, 34, 30)
+        card_layout.setSpacing(12)
+
+        self.title = QLabel("Opening workspace…", objectName="PageLoadingTitle")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.detail = QLabel("Loading the requested module.", objectName="PageLoadingDetail")
+        self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.detail.setWordWrap(True)
+
+        self.progress = QtWidgets.QProgressBar()
+        self.progress.setObjectName("PageLoadingProgress")
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+
+        card_layout.addWidget(self.title)
+        card_layout.addWidget(self.detail)
+        card_layout.addWidget(self.progress)
+        layout.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(2)
+
+        self.setStyleSheet("""
+        QWidget#Qt6PageLoading { background:transparent; }
+        QFrame#PageLoadingCard {
+            background:#FFFFFF; border:1px solid #C9D5E5; border-radius:18px;
+        }
+        QLabel#PageLoadingTitle { color:#101A2D; font-size:19px; font-weight:800; }
+        QLabel#PageLoadingDetail { color:#65758E; font-size:11px; }
+        QProgressBar#PageLoadingProgress {
+            border:0; background:#E8EEF7; border-radius:3px;
+        }
+        QProgressBar#PageLoadingProgress::chunk {
+            background:#2868E8; border-radius:3px;
+        }
+        """)
+
+    def set_loading(self, title: str, detail: str):
+        self.title.setText(title)
+        self.detail.setText(detail)
+        self.progress.setRange(0, 0)
+        self.progress.show()
+
+    def set_error(self, title: str, detail: str):
+        self.title.setText(title)
+        self.detail.setText(detail)
+        self.progress.hide()
+
+
 class MainShellWindow(QMainWindow):
     """PyQt6 shell + Dashboard + Machines + Projects + Image Capturing.
 
@@ -477,8 +592,31 @@ class MainShellWindow(QMainWindow):
         self._user_forced_sidebar = False
         self._sidebar_anim = None
         self.pages: dict[str, QWidget] = {}
+        self._page_viewports: dict[str, PageViewport] = {}
+        self._auto_compact = None
+        self._preferred_collapsed = False
         self.specs = {s.key: s for s in PAGE_SPECS}
         self._active_key = "dashboard"
+        self._page_loading = False
+
+        # Public page attributes are kept for compatibility with the existing
+        # refresh/shutdown logic. They remain None until first use.
+        self.dashboard = None
+        self.machines_page = None
+        self.projects_page = None
+        self.capture_page = None
+        self.annotation_page = None
+        self.augmentation_page = None
+        self.training_page = None
+        self.live_page = None
+        self.ocr_page = None
+        self.measurement_page = None
+        self.plc_page = None
+        self.demo_page = None
+        self.users_page = None
+        self.maintenance_page = None
+        self.diagnostics_page = None
+
         self.setWindowTitle(
             f"EYRES AI Inspection Platform · {self.session_user.username} · "
             f"{ROLE_LABELS.get(self.session_user.role, self.session_user.role)}"
@@ -486,12 +624,20 @@ class MainShellWindow(QMainWindow):
         app_icon = asset_path("app.ico")
         if app_icon.is_file():
             self.setWindowIcon(QIcon(str(app_icon)))
-        self.setMinimumSize(1024, 680)
+        self.setMinimumSize(740, 440)
+
+        # Build only the shell chrome. No feature page is imported here.
         self._build()
         self._restore_sidebar_state()
-        self.switch_page("dashboard", animate=False)
+        self._prepare_page_header("dashboard")
+        self.loading_page.set_loading("Opening Dashboard…", "Preparing the workspace.")
+        self.stack.setCurrentWidget(self.loading_page)
+
+        # Let the controller show the finished shell first. Dashboard is loaded
+        # on the next event-loop turn, so no blank top-level window is exposed.
+        QtCore.QTimer.singleShot(0, lambda: self.switch_page("dashboard", animate=False))
         QtCore.QTimer.singleShot(450, lambda: self.toast.show_message(
-            "Qt6 workspace ready", "Dashboard, Machines, Projects and Image Capturing are running on PyQt6."
+            "Qt6 workspace ready", "EYRES workspace is ready, including the integrated Demo Inspection workflow."
         ))
 
     # sidebar property for QPropertyAnimation
@@ -501,9 +647,38 @@ class MainShellWindow(QMainWindow):
     def set_sidebar_width(self, value: int):
         value = int(value)
         self.sidebar.setFixedWidth(value)
-        self.collapse_button.move(value - self.collapse_button.width()//2, 99)
+        self._position_collapse_button()
 
     sidebarWidth = pyqtProperty(int, fget=get_sidebar_width, fset=set_sidebar_width)
+
+    def _position_collapse_button(self):
+        """Keep the sidebar chevron fully visible in both sidebar modes.
+
+        The old geometry intentionally placed half of the button outside the
+        sidebar boundary.  On some Windows/DPI layouts that exposed only half
+        of the control.  Keep it completely inside the sidebar and align it to
+        the lower-right edge of the brand/header area instead.
+        """
+        if not hasattr(self, "collapse_button") or not hasattr(self, "sidebar"):
+            return
+
+        margin_right = 8
+        x = max(
+            6,
+            self.sidebar.width() - self.collapse_button.width() - margin_right,
+        )
+
+        brand_height = 74 if self._sidebar_collapsed else 88
+        if hasattr(self.sidebar, "brand"):
+            try:
+                brand_height = self.sidebar.brand.height() or brand_height
+            except Exception:
+                pass
+
+        # Sit on the logo/header boundary, fully inside the sidebar.
+        y = max(4, brand_height - self.collapse_button.height() // 2)
+        self.collapse_button.move(x, y)
+        self.collapse_button.raise_()
 
     def _build(self):
         central = QWidget()
@@ -529,6 +704,7 @@ class MainShellWindow(QMainWindow):
 
         content_host = QWidget(objectName="ContentHost")
         ch = QVBoxLayout(content_host)
+        self._content_layout = ch
         ch.setContentsMargins(22, 18, 22, 24); ch.setSpacing(0)
         self.stack = QStackedWidget()
         self.stack.setObjectName("Qt6PageStack")
@@ -536,97 +712,21 @@ class MainShellWindow(QMainWindow):
         main_l.addWidget(content_host, 1)
         root.addWidget(self.main, 1)
 
-        self.dashboard = DashboardPageQt6()
-        self.dashboard.navigate_requested.connect(self.switch_page)
-        self.dashboard.toast_requested.connect(self.toast_message)
-        self._add_page("dashboard", self.dashboard)
+        # One reusable inline loading surface. Feature pages are created only
+        # when selected from the sidebar.
+        self.loading_page = PageLoadingView()
+        self.stack.addWidget(self.loading_page)
 
-        self.machines_page = None
-        machines_spec = self.specs["machines"]
-        if can_access(self.session_user.role, machines_spec.permission):
-            self.machines_page = MachinesPageQt6(user=self.current_user)
-            self.machines_page.toast_requested.connect(self.toast_message)
-            self._add_page("machines", self.machines_page)
-
-        self.projects_page = None
-        projects_spec = self.specs["projects"]
-        if can_access(self.session_user.role, projects_spec.permission):
-            self.projects_page = ProjectsPageQt6(user=self.current_user)
-            self.projects_page.toast_requested.connect(self.toast_message)
-            self._add_page("projects", self.projects_page)
-
-        self.capture_page = None
-        capture_spec = self.specs["capture"]
-        if can_access(self.session_user.role, capture_spec.permission):
-            self.capture_page = CapturePageQt6(user=self.current_user)
-            self.capture_page.toast_requested.connect(self.toast_message)
-            self._add_page("capture", self.capture_page)
-
-        self.annotation_page = None
-        annotation_spec = self.specs["annotation"]
-        if can_access(self.session_user.role, annotation_spec.permission):
-            self.annotation_page = AnnotationPageQt6(user=self.current_user)
-            self.annotation_page.toast_requested.connect(self.toast_message)
-            self._add_page("annotation", self.annotation_page)
-
-        self.augmentation_page = None
-        augmentation_spec = self.specs["augmentation"]
-        if can_access(self.session_user.role, augmentation_spec.permission):
-            self.augmentation_page = AugmentationPageQt6(user=self.current_user)
-            self.augmentation_page.toast_requested.connect(self.toast_message)
-            self._add_page("augmentation", self.augmentation_page)
-
-        self.training_page = None
-        training_spec = self.specs["training"]
-        if can_access(self.session_user.role, training_spec.permission):
-            self.training_page = TrainingPageQt6(user=self.current_user)
-            self.training_page.toast_requested.connect(self.toast_message)
-            self._add_page("training", self.training_page)
-
-        self.live_page = None
-        live_spec = self.specs["live"]
-        if can_access(self.session_user.role, live_spec.permission):
-            self.live_page = LivePageQt6(user=self.current_user)
-            self.live_page.toast_requested.connect(self.toast_message)
-            self._add_page("live", self.live_page)
-
-        self.plc_page = None
-        plc_spec = self.specs["plc"]
-        if can_access(self.session_user.role, plc_spec.permission):
-            self.plc_page = PLCPageQt6(user=self.current_user)
-            self.plc_page.toast_requested.connect(self.toast_message)
-            self._add_page("plc", self.plc_page)
-
-        self.users_page = None
-        users_spec = self.specs["users"]
-        if can_access(self.session_user.role, users_spec.permission):
-            self.users_page = UserManagementPageQt6(user=self.current_user)
-            self.users_page.toast_requested.connect(self.toast_message)
-            self._add_page("users", self.users_page)
-
-        self.maintenance_page = None
-        maintenance_spec = self.specs["maintenance"]
-        if can_access(self.session_user.role, maintenance_spec.permission):
-            self.maintenance_page = SystemMaintenancePageQt6(user=self.current_user)
-            self.maintenance_page.toast_requested.connect(self.toast_message)
-            self._add_page("maintenance", self.maintenance_page)
-
-        self.diagnostics_page = None
-        diagnostics_spec = self.specs["diagnostics"]
-        if can_access(self.session_user.role, diagnostics_spec.permission):
-            self.diagnostics_page = ApplicationDiagnosticsPageQt6(user=self.current_user)
-            self.diagnostics_page.toast_requested.connect(self.toast_message)
-            self._add_page("diagnostics", self.diagnostics_page)
-
+        # Pages that are still placeholders are cheap and contain no external
+        # SDK imports, so they can be registered immediately.
         for spec in PAGE_SPECS:
-            if spec.key in {"dashboard", "machines", "projects", "capture", "annotation", "augmentation", "training", "live", "plc", "users", "maintenance", "diagnostics"} or not can_access(self.session_user.role, spec.permission):
+            if spec.key in PAGE_LOADERS or not can_access(self.session_user.role, spec.permission):
                 continue
             self._add_page(spec.key, PlaceholderPage(spec))
 
         self.collapse_button = CollapseButton(central)
         self.collapse_button.clicked.connect(self.toggle_sidebar)
-        self.collapse_button.move(self._sidebar_open - 17, 99)
-        self.collapse_button.raise_()
+        self._position_collapse_button()
 
         self.toast = ToastOverlay(central)
         self.toast.raise_()
@@ -639,18 +739,94 @@ class MainShellWindow(QMainWindow):
 
     def _add_page(self, key: str, widget: QWidget):
         self.pages[key] = widget
-        self.stack.addWidget(widget)
+        viewport = PageViewport(widget)
+        self._page_viewports[key] = viewport
+        self.stack.addWidget(viewport)
+
+    def _prepare_page_header(self, key: str):
+        spec = self.specs.get(key)
+        if spec is None:
+            return
+        self._active_key = key
+        self.sidebar.set_active(key)
+        self.header.set_page(
+            "Live Inspection" if key == "live" else spec.title,
+            spec.subtitle,
+        )
+        self.header.set_ready_text(
+            "AUTO-SAVE READY"
+            if key == "annotation"
+            else "TRAINING READY"
+            if key == "training"
+            else "LIVE READY"
+            if key == "live"
+            else "MEASUREMENT READY"
+            if key == "measurement"
+            else "PLC READY"
+            if key == "plc"
+            else "DEMO READY"
+            if key == "demo"
+            else "ACCESS CONTROL READY"
+            if key == "users"
+            else "MAINTENANCE READY"
+            if key == "maintenance"
+            else "DIAGNOSTICS READY"
+            if key == "diagnostics"
+            else "PLATFORM READY"
+        )
+
+    def _connect_page_signals(self, key: str, page: QWidget):
+        toast_signal = getattr(page, "toast_requested", None)
+        if toast_signal is not None:
+            try:
+                toast_signal.connect(self.toast_message)
+            except Exception:
+                pass
+
+        if key == "dashboard":
+            navigate_signal = getattr(page, "navigate_requested", None)
+            if navigate_signal is not None:
+                try:
+                    navigate_signal.connect(self.switch_page)
+                except Exception:
+                    pass
+
+    def _ensure_page(self, key: str):
+        """Import and create one feature page on first use."""
+        existing = self.pages.get(key)
+        if existing is not None:
+            return existing
+
+        loader = PAGE_LOADERS.get(key)
+        if loader is None:
+            return None
+
+        module_name, class_name, attr_name = loader
+        module = importlib.import_module(module_name)
+        page_class = getattr(module, class_name)
+
+        if key == "dashboard":
+            page = page_class()
+        else:
+            page = page_class(user=self.current_user)
+
+        setattr(self, attr_name, page)
+        self._connect_page_signals(key, page)
+        self._add_page(key, page)
+        return page
 
     def _restore_sidebar_state(self):
         settings = QtCore.QSettings("EYRES AI", "Inspection Platform")
         collapsed = settings.value("qt6/sidebar_collapsed", False, type=bool)
-        if self.width() < 980:
-            collapsed = True
-        self._set_sidebar_collapsed(collapsed, animate=False, persist=False)
+        self._preferred_collapsed = collapsed
+        self._auto_compact = compact_shell(self.width(), self.height())
+        self._set_sidebar_collapsed(collapsed or self._auto_compact, animate=False, persist=False)
+        self._apply_responsive_chrome()
 
     def toggle_sidebar(self):
         self._user_forced_sidebar = True
-        self._set_sidebar_collapsed(not self._sidebar_collapsed, animate=True, persist=True)
+        self._preferred_collapsed = not self._sidebar_collapsed
+        self._set_sidebar_collapsed(self._preferred_collapsed, animate=True, persist=True)
 
     def _set_sidebar_collapsed(self, collapsed: bool, animate: bool = True, persist: bool = True):
         collapsed = bool(collapsed)
@@ -670,14 +846,20 @@ class MainShellWindow(QMainWindow):
         self.collapse_button.set_collapsed(collapsed, animate=animate)
 
         if not animate:
-            self.set_sidebar_width(target)
             self.sidebar.set_compact(collapsed)
+            self.set_sidebar_width(target)
+            self._position_collapse_button()
             return
 
         if not collapsed:
             self.sidebar.set_compact(False)
+            QtCore.QTimer.singleShot(0, self._position_collapse_button)
         else:
-            QtCore.QTimer.singleShot(135, lambda: self.sidebar.set_compact(True) if self._sidebar_collapsed else None)
+            def _finish_compact_sidebar():
+                if self._sidebar_collapsed:
+                    self.sidebar.set_compact(True)
+                    self._position_collapse_button()
+            QtCore.QTimer.singleShot(135, _finish_compact_sidebar)
         self._sidebar_anim.setStartValue(self.get_sidebar_width())
         self._sidebar_anim.setEndValue(target)
         self._sidebar_anim.start()
@@ -687,36 +869,66 @@ class MainShellWindow(QMainWindow):
         if spec is None or not can_access(self.session_user.role, spec.permission):
             self.toast_message("Access denied", "Your role does not have access to this feature.")
             return
+
+        # Stop Demo acquisition when navigating away from an already loaded
+        # Demo page.
+        if self._active_key == "demo" and key != "demo" and self.demo_page is not None:
+            try:
+                self.demo_page.deactivate()
+            except Exception:
+                pass
+
+        self._prepare_page_header(key)
+
         page = self.pages.get(key)
         if page is None:
-            self.toast_message("Migration pending", f"{spec.title} has not been migrated to PyQt6 yet.")
+            if self._page_loading:
+                return
+
+            self._page_loading = True
+            self.loading_page.set_loading(
+                f"Opening {spec.title}…",
+                "Loading this module for the first time. It will stay cached for this session.",
+            )
+            self.stack.setCurrentWidget(self.loading_page)
+
+            # Ensure the inline loading state is painted before an SDK/module
+            # import performs synchronous initialization.
+            app = QtWidgets.QApplication.instance()
+            if app is not None:
+                app.processEvents(
+                    QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+                )
+
+            try:
+                page = self._ensure_page(key)
+            except Exception as exc:
+                self.loading_page.set_error(
+                    f"Unable to open {spec.title}",
+                    str(exc),
+                )
+                self.toast_message(
+                    "Page could not be loaded",
+                    f"{spec.title}: {exc}",
+                )
+                self._page_loading = False
+                return
+            finally:
+                # The success path also clears this immediately below; keeping
+                # finally makes retries safe after import/constructor failures.
+                self._page_loading = False
+
+        if page is None:
+            self.loading_page.set_error(
+                f"{spec.title} is unavailable",
+                "This feature has not been migrated to PyQt6 yet.",
+            )
+            self.stack.setCurrentWidget(self.loading_page)
             return
 
-        self._active_key = key
-        self.sidebar.set_active(key)
-        self.header.set_page(
-            "Live Inspection" if key == "live" else spec.title,
-            spec.subtitle,
-        )
-        self.header.set_ready_text(
-            "AUTO-SAVE READY"
-            if key == "annotation"
-            else "TRAINING READY"
-            if key == "training"
-            else "LIVE READY"
-            if key == "live"
-            else "PLC READY"
-            if key == "plc"
-            else "ACCESS CONTROL READY"
-            if key == "users"
-            else "MAINTENANCE READY"
-            if key == "maintenance"
-            else "DIAGNOSTICS READY"
-            if key == "diagnostics"
-            else "PLATFORM READY"
-        )
-        self.stack.setCurrentWidget(page)
-        if key == "dashboard":
+        self.stack.setCurrentWidget(self._page_viewports[key])
+
+        if key == "dashboard" and self.dashboard is not None:
             self.dashboard.refresh_all(animate=True)
         elif key == "machines" and self.machines_page is not None:
             self.machines_page.refresh_data(animate=True)
@@ -732,19 +944,26 @@ class MainShellWindow(QMainWindow):
             self.training_page.refresh_context()
         elif key == "live" and self.live_page is not None:
             self.live_page.refresh_context()
+        elif key == "measurement" and self.measurement_page is not None:
+            self.measurement_page.refresh_context()
         elif key == "plc" and self.plc_page is not None:
             self.plc_page.refresh_context()
+        elif key == "demo" and self.demo_page is not None:
+            self.demo_page.refresh_context()
         elif key == "users" and self.users_page is not None:
             self.users_page.refresh_context()
         elif key == "maintenance" and self.maintenance_page is not None:
             self.maintenance_page.activate()
         elif key == "diagnostics" and self.diagnostics_page is not None:
             self.diagnostics_page.activate()
+
         if animate:
             fade_in(page, 220)
+
         try:
             record_audit_event(
-                "navigation", actor=self.session_user.username,
+                "navigation",
+                actor=self.session_user.username,
                 details={"page": spec.title, "ui_runtime": "PyQt6"},
             )
         except Exception:
@@ -778,9 +997,15 @@ class MainShellWindow(QMainWindow):
         elif self._active_key == "live" and self.live_page is not None:
             self.live_page.refresh_context()
             self.toast_message("Live page refreshed", "Project, camera and session context were refreshed.")
+        elif self._active_key == "measurement" and self.measurement_page is not None:
+            self.measurement_page.refresh_context()
+            self.toast_message("Measurement Studio refreshed", "Measurement and calibration context were refreshed.")
         elif self._active_key == "plc" and self.plc_page is not None:
             self.plc_page.refresh_context()
             self.toast_message("PLC page refreshed", "PLC monitoring context was refreshed.")
+        elif self._active_key == "demo" and self.demo_page is not None:
+            self.demo_page.refresh_context()
+            self.toast_message("Demo refreshed", "Demo Inspection setup and model status were refreshed.")
         elif self._active_key == "users" and self.users_page is not None:
             self.users_page.refresh_data(animate=True)
         elif self._active_key == "maintenance" and self.maintenance_page is not None:
@@ -792,6 +1017,8 @@ class MainShellWindow(QMainWindow):
             self.toast_message("Page refreshed", f"{self.specs[self._active_key].title} is ready.")
 
     def _logout(self):
+        if self.ocr_page is not None:
+            self.ocr_page.shutdown()
         try:
             if self.capture_page is not None:
                 self.capture_page.shutdown()
@@ -803,8 +1030,12 @@ class MainShellWindow(QMainWindow):
                 self.training_page.shutdown()
             if self.live_page is not None:
                 self.live_page.shutdown()
+            if self.measurement_page is not None:
+                self.measurement_page.shutdown()
             if self.plc_page is not None:
                 self.plc_page.shutdown()
+            if self.demo_page is not None:
+                self.demo_page.shutdown()
             if self.maintenance_page is not None:
                 self.maintenance_page.shutdown()
             if self.diagnostics_page is not None:
@@ -823,14 +1054,26 @@ class MainShellWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "collapse_button"):
-            self.collapse_button.move(self.sidebar.width() - self.collapse_button.width()//2, 99)
+            self._position_collapse_button()
         if hasattr(self, "toast"):
             self.toast.reposition()
-        # Very narrow screens automatically use icon-only navigation.
-        if self.width() < 930 and not self._sidebar_collapsed:
-            self._set_sidebar_collapsed(True, animate=True, persist=False)
+        if hasattr(self, "_content_layout") and hasattr(self, "collapse_button"):
+            self._apply_responsive_chrome()
+
+    def _apply_responsive_chrome(self):
+        compact = compact_shell(self.width(), self.height())
+        if compact != self._auto_compact:
+            self._auto_compact = compact
+            # Respect a manual choice until the next breakpoint crossing.
+            self._user_forced_sidebar = False
+            self._set_sidebar_collapsed(compact or self._preferred_collapsed,
+                                        animate=False, persist=False)
+        self._content_layout.setContentsMargins(*( (10, 8, 10, 10) if compact else (22, 18, 22, 24) ))
+        self.header.set_compact(compact)
 
     def closeEvent(self, event):
+        if self.ocr_page is not None:
+            self.ocr_page.shutdown()
         try:
             if self.capture_page is not None:
                 self.capture_page.shutdown()
@@ -842,8 +1085,12 @@ class MainShellWindow(QMainWindow):
                 self.training_page.shutdown()
             if self.live_page is not None:
                 self.live_page.shutdown()
+            if self.measurement_page is not None:
+                self.measurement_page.shutdown()
             if self.plc_page is not None:
                 self.plc_page.shutdown()
+            if self.demo_page is not None:
+                self.demo_page.shutdown()
             if self.maintenance_page is not None:
                 self.maintenance_page.shutdown()
             if self.diagnostics_page is not None:

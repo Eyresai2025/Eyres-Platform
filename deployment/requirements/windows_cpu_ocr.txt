@@ -1,0 +1,3 @@
+# Install ONLY into the dedicated OCR CPU environment, not the EYRES platform venv.
+# PaddlePaddle is installed separately from its official CPU index by setup_ocr_runtime.ps1.
+paddleocr==3.4.0

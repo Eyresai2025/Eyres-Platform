@@ -1,26 +1,91 @@
-runs
+# Python caches, tests and build outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+# Local virtual environments
+.venv/
+venv/
+Ai_env/
+eyres_env/
+.ocr_venv/
+.ocr_gpu_venv/
+# Secrets (example files remain trackable)
+.env
+.env.*
+!.env.example
+!.env.template
+# Local runtime / generated data
+runs/
+outputs/
+logs/
+captures/
+Inferences/
+persist.json
+*.log
+*.bak
+*.tmp
+*.copying
+*.download
+# Existing project-specific local/deployment items
 Ai.bat
-Ai_env
-dist
-build
-detectron2_repo
+detectron2_repo/
 EyresAiPlatform.iss
 EyresAiPlatform.spec
-persist.json
 New folder.zip
 model_2_1_inflator.pth
-Inferences
-.pyc
-__pycache__/
-captures
-.env
-.env.example
-.env.template
-# Environment / secrets
-.env
-.env.local
-.env.production
-.env.development
+# Demo assets maintained separately by existing workflow
+pages/demo/assets/
+Media/demo_inspection/
+Media/lifelong_demo/
 
-# Keep template tracked
+# Python virtual environments
+venv/
+.venv/
+env/
+eyres_env/
+env_clean/
+.ocr_venv/
+.ocr_gpu_venv/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build and packaging
+build/
+dist/
+*.egg-info/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*.temp
+
+# Local configuration and secrets
+.env
+.env.*
 !.env.example
+
+# IDE settings
+.vscode/
+.idea/
+
+# Windows files
+Thumbs.db
+Desktop.ini
+
+# Generated OCR outputs
+ocr_studio/outputs/

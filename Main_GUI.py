@@ -36,10 +36,9 @@ from app_core.error_boundary import install_exception_hook
 from app_core.logging_config import configure_logging
 from pages.auth.login_qt6 import LoginWindow
 from ui.qt6.assets import asset_path
-from ui.qt6.shell import MainShellWindow
 
 
-APP_BUILD = "2026.09.28-qt6-application-diagnostics-01"
+APP_BUILD = "2026.11.20-qt6-lazy-startup-04-root-cause-fix"
 
 _HIDDEN_CONSOLE_HWND = None
 
@@ -83,7 +82,7 @@ class ApplicationController(QtCore.QObject):
         super().__init__()
         self.app = app
         self.login_window: LoginWindow | None = None
-        self.main_window: MainShellWindow | None = None
+        self.main_window: QtWidgets.QMainWindow | None = None
 
     def start(self):
         self.show_login()
@@ -95,26 +94,62 @@ class ApplicationController(QtCore.QObject):
         self.login_window.activateWindow()
 
     def on_login_success(self, user: dict):
+        """Open the workspace only after authentication succeeds.
+
+        MainShellWindow is deliberately imported here instead of at process
+        startup. This keeps camera, AI and feature-page imports out of the
+        login critical path.
+        """
         username = str((user or {}).get("username") or "unknown")
-        try:
-            record_audit_event(
-                "login",
-                actor=username,
-                details={"ui_runtime": "PyQt6", "build": APP_BUILD},
+
+        if self.login_window is not None and hasattr(self.login_window, "set_workspace_loading"):
+            self.login_window.set_workspace_loading(True)
+            # Paint "Opening workspace..." before shell construction begins.
+            self.app.processEvents(
+                QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
             )
-        except Exception:
-            pass
 
-        self.main_window = MainShellWindow(user=user, on_logout=self.on_logout)
-        self.app.main_window = self.main_window  # strong reference for long sessions
-        self.main_window.showMaximized()
-        self.main_window.raise_()
-        self.main_window.activateWindow()
+        try:
+            try:
+                record_audit_event(
+                    "login",
+                    actor=username,
+                    details={"ui_runtime": "PyQt6", "build": APP_BUILD},
+                )
+            except Exception:
+                pass
 
-        if self.login_window is not None:
-            self.login_window.hide()
-            self.login_window.deleteLater()
-            self.login_window = None
+            # Lazy import: the shell itself is imported only after login.
+            # Individual feature pages inside the shell are also lazy-loaded
+            # on first navigation.
+            from ui.qt6.shell import MainShellWindow
+
+            main_window = MainShellWindow(user=user, on_logout=self.on_logout)
+            self.main_window = main_window
+            self.app.main_window = main_window
+
+            main_window.showMaximized()
+            main_window.raise_()
+            main_window.activateWindow()
+
+            if self.login_window is not None:
+                self.login_window.hide()
+                self.login_window.deleteLater()
+                self.login_window = None
+
+        except Exception as exc:
+            if self.login_window is not None:
+                if hasattr(self.login_window, "set_workspace_loading"):
+                    self.login_window.set_workspace_loading(False)
+                self.login_window.show()
+                self.login_window.raise_()
+                self.login_window.activateWindow()
+
+            QMessageBox.critical(
+                self.login_window,
+                "EYRES AI Inspection Platform",
+                f"Unable to open the workspace.\n\n{exc}",
+            )
 
     def on_logout(self):
         self.app.main_window = None

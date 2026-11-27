@@ -1,0 +1,10 @@
+numpy
+opencv-python
+Pillow
+pandas
+openpyxl
+scikit-image
+torch
+torchvision
+paddlepaddle
+paddleocr==3.4.0
