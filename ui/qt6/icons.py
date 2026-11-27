@@ -244,8 +244,16 @@ def _draw_vector(name: str, color: QColor, size: int = 28) -> QPixmap:
         p.drawLine(QtCore.QPointF(.60*s,.50*s), QtCore.QPointF(.38*s,.72*s))
 
     elif name == "power":
-        p.drawArc(r(.22*s,.22*s,.56*s,.56*s), 35*16, 290*16)
-        p.drawLine(QtCore.QPointF(.50*s,.12*s), QtCore.QPointF(.50*s,.46*s))
+        p.drawArc(
+            r(.19*s, .19*s, .62*s, .62*s),
+            130*16,
+            280*16
+        )
+
+        p.drawLine(
+            QtCore.QPointF(.50*s, .10*s),
+            QtCore.QPointF(.50*s, .46*s)
+        )
 
     else:
         p.drawRoundedRect(r(.20*s,.20*s,.60*s,.60*s), .08*s,.08*s)

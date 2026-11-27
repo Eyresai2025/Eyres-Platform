@@ -162,13 +162,32 @@ class SidebarWidget(QFrame):
 
         scroll = QScrollArea()
         scroll.setObjectName("SidebarScroll")
+
+        # Essential: automatically resize navigation content
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        scroll.setMinimumHeight(0)
+        scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding
+        )
+
+        scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+        scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+
         self.nav_host = QWidget()
+
         self.nav_layout = QVBoxLayout(self.nav_host)
         self.nav_layout.setContentsMargins(10, 14, 10, 10)
         self.nav_layout.setSpacing(3)
+
         scroll.setWidget(self.nav_host)
         root.addWidget(scroll, 1)
 
@@ -190,17 +209,40 @@ class SidebarWidget(QFrame):
         self.nav_layout.addStretch(1)
 
         footer = QFrame(objectName="SidebarFooter")
+
+        footer.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed
+        )
+
+        footer.setFixedHeight(70)
+
         fl = QVBoxLayout(footer)
-        fl.setContentsMargins(10, 9, 10, 11)
-        self.logout = QPushButton("  Logout")
+        fl.setContentsMargins(10, 10, 10, 16)
+        fl.setSpacing(0)
+
+        self.logout = QPushButton("Logout")
         self.logout.setObjectName("LogoutButton")
-        self.logout.setIcon(icon("power", "#C73750", 20, prefer_legacy=False))
-        self.logout.setIconSize(QtCore.QSize(20,20))
+
+        self.logout.setIcon(
+            icon("power", "#C73750", 20, prefer_legacy=False)
+        )
+
+        self.logout.setIconSize(QtCore.QSize(20, 20))
         self.logout.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.logout.setFixedHeight(43)
+        self.logout.setFixedHeight(44)
+        self.logout.setMinimumWidth(0)
+        self.logout.setAccessibleName("Logout")
+
+        self.logout.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed
+        )
+
         self.logout.clicked.connect(self.logout_requested.emit)
+
         fl.addWidget(self.logout)
-        root.addWidget(footer)
+        root.addWidget(footer, 0)
 
     def _apply_style(self):
         self.setStyleSheet("""
@@ -244,11 +286,8 @@ class SidebarWidget(QFrame):
             label.setVisible(not compact)
         for button in self.buttons.values():
             button.set_compact(compact)
-        self.logout.setText("" if compact else "  Logout")
-        self.logout.setToolTip("Logout" if compact else "")
-        self.logout.setIconSize(
-            QtCore.QSize(22, 22) if compact else QtCore.QSize(20, 20)
-        )
+        self.logout.setText("" if compact else "Logout")
+        self.logout.setIconSize(QtCore.QSize(20, 20))
 
         if compact:
             # In compact mode the button has no text, so explicitly center the
