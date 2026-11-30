@@ -138,6 +138,7 @@ class LoginWindow(QWidget):
         self.on_login_success = on_login_success
         self.google_auth_result.connect(self._handle_google_auth_result)
         self._google_auth_running = False
+        self._workspace_loading = False
         self._compact_mode = False
         self._short_mode = False
 
@@ -581,7 +582,8 @@ class LoginWindow(QWidget):
     def set_workspace_loading(self, loading: bool):
         """Keep Login visible while the lightweight application shell opens."""
         loading = bool(loading)
-        self.login_btn.setEnabled(not loading)
+        self._workspace_loading = loading
+        self.login_btn.setEnabled(not loading and not self._google_auth_running)
         self.google_btn.setEnabled(not loading and not self._google_auth_running)
         self.login_btn.setText("Opening workspace…" if loading else "Log in securely")
         self.username.setEnabled(not loading)
@@ -655,12 +657,7 @@ class LoginWindow(QWidget):
         QtCore.QTimer.singleShot(0, self.username.setFocus)
 
     def open_forgot_password(self):
-        self.fg_username.clear()
-        self.fg_answer.clear()
-        self.fg_newpass.clear()
-        self.fg_question_label.setText("—")
-        self._show_card(self.forgot_username_page)
-        QtCore.QTimer.singleShot(0, self.fg_username.setFocus)
+        QMessageBox.information(self, "Reset password", "For your security, contact an administrator to reset your password.")
 
     def _register_nav(self, edit: QLineEdit, group: str):
         if edit is None:
@@ -701,7 +698,7 @@ class LoginWindow(QWidget):
     # AUTH BACKEND (same behaviour as current PyQt5 implementation)
     # ------------------------------------------------------------------
     def start_google_login(self):
-        if self._google_auth_running:
+        if self._google_auth_running or self._workspace_loading:
             return
 
         try:
@@ -724,6 +721,7 @@ class LoginWindow(QWidget):
             return
 
         self._google_auth_running = True
+        self.login_btn.setEnabled(False)
         self.google_btn.setEnabled(False)
         self.google_btn.setText("Waiting for Google…")
         self.google_btn.setToolTip(
@@ -748,7 +746,10 @@ class LoginWindow(QWidget):
             self.google_auth_result.emit(None, exc)
 
     def _handle_google_auth_result(self, identity, error):
+        if not self._google_auth_running or self._workspace_loading:
+            return
         self._google_auth_running = False
+        self.login_btn.setEnabled(True)
         self.google_btn.setEnabled(True)
         self.google_btn.setText("Continue with Google")
         self.google_btn.setToolTip("")
@@ -762,7 +763,7 @@ class LoginWindow(QWidget):
 
         try:
             db = self._get_db()
-            if not identity.verified_email:
+            if identity.verified_email is not True:
                 raise GoogleAuthError("Google did not verify this email address.")
             user = db.get_user_by_provider_identity("google", identity.provider_user_id)
 
@@ -803,6 +804,8 @@ class LoginWindow(QWidget):
             QMessageBox.critical(self, "Google Sign-In", str(exc))
 
     def try_login(self):
+        if self._google_auth_running or self._workspace_loading:
+            return
         username = self.username.text().strip()
         password = self.password_field.text().strip()
 
@@ -836,6 +839,7 @@ class LoginWindow(QWidget):
             QMessageBox.warning(self, "Sign in", "Invalid username or password.")
             return
 
+        self.password_field.clear()
         if self.on_login_success:
             self.set_workspace_loading(True)
             # The controller will hide/delete this window only after the shell
@@ -846,52 +850,10 @@ class LoginWindow(QWidget):
             QMessageBox.information(self, "Success", f"Welcome, {username}!")
 
     def handle_forgot_next(self):
-        username = self.fg_username.text().strip()
-        if not username:
-            QMessageBox.warning(self, "Reset password", "Please enter username.")
-            return
-
-        try:
-            question = self._get_db().get_security_question(username)
-        except Exception:
-            QMessageBox.critical(
-                self,
-                "Service unavailable",
-                "Password recovery service is unavailable.",
-            )
-            return
-
-        if not question:
-            QMessageBox.warning(self, "Reset password", "Username not found.")
-            return
-
-        self.fg_question_label.setText(question)
-        self._show_card(self.forgot_reset_page)
-        QtCore.QTimer.singleShot(0, self.fg_answer.setFocus)
+        self.open_forgot_password()
 
     def handle_forgot_reset(self):
-        username = self.fg_username.text().strip()
-        answer = self.fg_answer.text().strip()
-        new_password = self.fg_newpass.text().strip()
-
-        if not answer or not new_password:
-            QMessageBox.warning(
-                self,
-                "Reset password",
-                "Please enter your security answer and a new password.",
-            )
-            return
-
-        if not self._get_db().verify_security_answer(username, answer):
-            QMessageBox.warning(self, "Reset password", "Incorrect security answer.")
-            return
-
-        self._get_db().update_password(username, new_password)
-        QMessageBox.information(self, "Reset password", "Password updated.")
-
-        self.username.setText(username)
-        self.password_field.clear()
-        self.show_login_page()
+        self.open_forgot_password()
 
     # ------------------------------------------------------------------
     # STYLES

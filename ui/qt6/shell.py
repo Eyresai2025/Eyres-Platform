@@ -909,6 +909,14 @@ class MainShellWindow(QMainWindow):
             self.toast_message("Access denied", "Your role does not have access to this feature.")
             return
 
+        if spec.permission in {"user_management", "system_maintenance", "diagnostics"}:
+            try:
+                from db import Database
+                Database().validate_session(self.current_user, admin=True)
+            except Exception:
+                self.toast_message("Access denied", "Account could not be verified. Sign in again or check database connectivity.")
+                return
+
         # Stop Demo acquisition when navigating away from an already loaded
         # Demo page.
         if self._active_key == "demo" and key != "demo" and self.demo_page is not None:

@@ -193,7 +193,7 @@ class SignupDialog(QDialog):
             self.db.create_user(username, pwd, email, q, ans)
             QMessageBox.information(self, "Success", "Account created successfully!")
             self.accept()
-        except ValueError as e:
+        except (ValueError, PermissionError) as e:
             QMessageBox.warning(self, "Error", str(e))
 
 
@@ -313,8 +313,7 @@ class LoginWindow(QWidget):
         self.show_signup_page()
 
     def open_forgot_password(self):
-        # inline page instead of dialog
-        self.show_forgot_page()
+        QMessageBox.information(self, "Reset password", "For your security, contact an administrator to reset your password.")
     
     # ---------- KEYBOARD NAVIGATION HELPERS (Up/Down) ----------
 
@@ -1082,18 +1081,14 @@ class LoginWindow(QWidget):
             return
 
         try:
+            if identity.verified_email is not True:
+                raise GoogleAuthError("Google did not verify this email address.")
             user = self.db.get_user_by_provider_identity("google", identity.provider_user_id)
 
             if user is None:
-                # Only automatically link an existing account when Google confirms the email.
-                if not identity.verified_email:
-                    raise GoogleAuthError("Google did not verify this email address.")
                 user = self.db.get_user_by_email(identity.email)
                 if user is not None:
-                    self.db.link_provider_identity(
-                        user.get("username", ""), "google", identity.provider_user_id, identity.email
-                    )
-                    user = self.db.get_user_by_provider_identity("google", identity.provider_user_id)
+                    raise GoogleAuthError("Existing account requires administrator-approved Google identity linking.")
                 else:
                     user = self.db.create_google_user(
                         identity.email, identity.name, identity.provider_user_id
@@ -1173,44 +1168,13 @@ class LoginWindow(QWidget):
             self.show_login_page()
             self.username.setText(username)
             self.password.setText("")
-        except ValueError as e:
+        except (ValueError, PermissionError) as e:
             QMessageBox.warning(self, "Error", str(e))
 
     # ---------- FORGOT PASSWORD LOGIC (inline page) ----------
 
     def handle_forgot_next(self):
-        username = self.fg_username.text().strip()
-        if not username:
-            QMessageBox.warning(self, "Error", "Please enter username.")
-            return
-
-        q = self.db.get_security_question(username)
-        if not q:
-            QMessageBox.warning(self, "Error", "Username not found.")
-            self.fg_stage2.hide()
-            self.fg_question_label.setText("—")
-            return
-
-        self.fg_question_label.setText(q)
-        self.fg_stage2.show()
+        self.open_forgot_password()
 
     def handle_forgot_reset(self):
-        username = self.fg_username.text().strip()
-        ans      = self.fg_answer.text().strip()
-        newpwd   = self.fg_newpass.text().strip()
-
-        if not ans or not newpwd:
-            QMessageBox.warning(self, "Error", "Please enter answer and new password.")
-            return
-
-        if not self.db.verify_security_answer(username, ans):
-            QMessageBox.warning(self, "Error", "Incorrect security answer.")
-            return
-
-        self.db.update_password(username, newpwd)
-        QMessageBox.information(self, "Success", "Password updated!")
-
-        # Back to login with username prefilled
-        # self.show_login_page()
-        self.username.setText(username)
-        self.password.setText("")
+        self.open_forgot_password()

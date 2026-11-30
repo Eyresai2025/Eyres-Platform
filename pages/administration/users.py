@@ -1015,8 +1015,8 @@ class UserManagementPage(QtWidgets.QWidget):
 
     def __init__(self, actor="unknown", parent=None):
         super().__init__(parent)
-        self.actor = str(actor or "unknown")
-        self.database = Database()
+        self.actor = str(actor.get("username", "unknown") if isinstance(actor, dict) else actor or "unknown")
+        self.database = Database(actor=actor if isinstance(actor, dict) else None)
         self._users = []
         self._font_family = _pick_font_family()
         self._selected_username: Optional[str] = None

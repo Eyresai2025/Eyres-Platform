@@ -1029,9 +1029,23 @@ class ApplicationDiagnosticsPageQt6(QWidget):
     # ------------------------------------------------------------------
     # Worker helper
     # ------------------------------------------------------------------
+    def _admin_allowed(self):
+        try:
+            from db import Database
+            Database().validate_session(self.user, admin=True)
+            return True
+        except Exception:
+            QMessageBox.warning(self, "Access denied", "Account could not be verified. Sign in again or check database connectivity.")
+            return False
+
     def _run(self, operation, success, busy_text="Working…"):
         self._set_busy(True, busy_text)
-        worker = Worker(operation)
+        def guarded_operation():
+            from db import Database
+            Database().validate_session(self.user, admin=True)
+            return operation()
+
+        worker = Worker(guarded_operation)
         self._workers.add(worker)
 
         def completed(result):
@@ -1266,6 +1280,8 @@ class ApplicationDiagnosticsPageQt6(QWidget):
     # Logs
     # ------------------------------------------------------------------
     def refresh_logs_only(self):
+        if not self._admin_allowed():
+            return
         try:
             lines = recent_log_entries(
                 self.level_combo.currentText(),
@@ -1325,6 +1341,8 @@ class ApplicationDiagnosticsPageQt6(QWidget):
             self.log_table.viewport().update()
 
     def open_log_folder(self):
+        if not self._admin_allowed():
+            return
         path = Path(get_config().data_dir) / "logs"
         path.mkdir(parents=True, exist_ok=True)
         QtGui.QDesktopServices.openUrl(
@@ -1332,6 +1350,8 @@ class ApplicationDiagnosticsPageQt6(QWidget):
         )
 
     def export_filtered_log(self):
+        if not self._admin_allowed():
+            return
         if not self._last_log_lines:
             QMessageBox.information(
                 self,
@@ -1352,6 +1372,8 @@ class ApplicationDiagnosticsPageQt6(QWidget):
         if not filename:
             return
 
+        if not self._admin_allowed():
+            return
         try:
             Path(filename).write_text(
                 "\n".join(self._last_log_lines) + "\n",
@@ -1369,10 +1391,14 @@ class ApplicationDiagnosticsPageQt6(QWidget):
             )
 
     def clear_logs(self):
+        if not self._admin_allowed():
+            return
         dialog = ClearLogsDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
+        if not self._admin_allowed():
+            return
         try:
             count = clear_diagnostic_logs()
             record_audit_event(
@@ -1396,6 +1422,8 @@ class ApplicationDiagnosticsPageQt6(QWidget):
     # Support report
     # ------------------------------------------------------------------
     def copy_report(self):
+        if not self._admin_allowed():
+            return
         try:
             text = json.dumps(build_support_report(), indent=2)
             QApplication.clipboard().setText(text)
@@ -1415,6 +1443,8 @@ class ApplicationDiagnosticsPageQt6(QWidget):
             )
 
     def export_report(self):
+        if not self._admin_allowed():
+            return
         try:
             path = export_support_report()
             record_audit_event(
@@ -1442,6 +1472,8 @@ class ApplicationDiagnosticsPageQt6(QWidget):
     # Runtime tools
     # ------------------------------------------------------------------
     def open_data_folder(self):
+        if not self._admin_allowed():
+            return
         path = Path(get_config().data_dir)
         path.mkdir(parents=True, exist_ok=True)
         QtGui.QDesktopServices.openUrl(
@@ -1449,6 +1481,8 @@ class ApplicationDiagnosticsPageQt6(QWidget):
         )
 
     def copy_runtime_summary(self):
+        if not self._admin_allowed():
+            return
         snapshot = self._snapshot or {}
         payload = {
             "platform": snapshot.get("platform"),

@@ -313,7 +313,7 @@ def complete_google_auth(
             given_name=str(info.get("given_name", "")).strip(),
             family_name=str(info.get("family_name", "")).strip(),
             picture=str(info.get("picture", "")).strip(),
-            verified_email=bool(info.get("email_verified", False)),
+            verified_email=info.get("email_verified") is True,
         )
     finally:
         flow.close()

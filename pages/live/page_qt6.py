@@ -30,6 +30,9 @@ from collections import deque
 from threading import BoundedSemaphore
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
+from uuid import uuid4
+from app_core.config import get_config
+from services.inspection.outbox import InspectionOutbox, scoped_outbox_path
 from pathlib import Path
 from typing import List
 
@@ -873,6 +876,7 @@ class CaptureWorker(QtCore.QObject):
 class LivePageQt6(QWidget):
     toast_requested = pyqtSignal(str, str)
     infer_result = pyqtSignal(int, int, str, object, str)
+    storage_result = pyqtSignal(object, object, object)
     anomaly_match_result = pyqtSignal(int, float, str, str, str)
 
     def __init__(self, user: dict | None = None, parent=None):
@@ -923,6 +927,13 @@ class LivePageQt6(QWidget):
         self._detectron_key = None
         self._inflight = False
         self._infer_future = None
+        self._storage_future = None
+        self._storage_ready = False
+        self._storage_retry_at = 0.0
+        self._storage_backoff = 2.0
+        config = get_config()
+        self._outbox = InspectionOutbox(scoped_outbox_path(config.data_dir, config.mongodb_uri, config.mongodb_database), insert_live_record)
+        self._storage_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="eyres-live-storage")
         self._anomaly_future = None
         self._current_input: dict[int, str] = {}
         self._infer_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="eyres-live-infer")
@@ -947,6 +958,7 @@ class LivePageQt6(QWidget):
         self._apply_style()
 
         self.infer_result.connect(self._apply_infer_result)
+        self.storage_result.connect(self._apply_storage_result, Qt.ConnectionType.QueuedConnection)
         self.anomaly_match_result.connect(self._apply_anomaly_match_result)
 
         self.timer = QtCore.QTimer(self)
@@ -1898,7 +1910,7 @@ class LivePageQt6(QWidget):
         self._start_live()
 
     def _start_live(self):
-        if self._closing:
+        if self._closing or not self._storage_can_start():
             return
         if not self._session_cfg.get("backend") or not self._session_cfg.get("weights"):
             if not self._configure_session():
@@ -2095,7 +2107,7 @@ class LivePageQt6(QWidget):
         self.cycle_value.setText(str(number))
 
     def _kick_next_inference(self):
-        if self._closing:
+        if self._closing or not self._storage_ready:
             return
         if not self._pending and not self._inflight:
             path = next(self._folder_iter, None)
@@ -2235,19 +2247,15 @@ class LivePageQt6(QWidget):
         class_name, score_display, numeric_score = self._parse_score(score_text, is_ng)
         next_good = self.good + int(not is_ng)
         next_bad = self.bad + int(is_ng)
-        # Persist before presenting the result as a completed inspection.
-        # A write failure is not a GOOD/NG decision. Images remain on disk.
+        # Snapshot immutable metadata on the GUI thread; read image bytes and
+        # commit the outbox / MongoDB record only on the storage executor.
         try:
-            if insert_live_record is None:
-                raise RuntimeError("Inspection database service is unavailable")
             input_path = self._current_input.get(cam_index)
             if not input_path:
                 raise RuntimeError("Input image context is missing")
-            input_bytes = Path(input_path).read_bytes()
-            output_bytes = Path(overlay_path).read_bytes()
-            if not input_bytes or not output_bytes:
-                raise RuntimeError("Empty inspection image")
             doc = {
+                "inspection_id": str(uuid4()),
+                "inspection_datetime": datetime.utcnow(),
                 "cam_index": cam_index,
                 "good_count": next_good,
                 "bad_count": next_bad,
@@ -2258,23 +2266,104 @@ class LivePageQt6(QWidget):
                 "class_name": class_name,
                 "score": numeric_score,
                 "is_ng": is_ng,
-                "input_image": input_bytes,
-                "output_image": output_bytes,
                 "input_filename": Path(input_path).name,
                 "output_filename": Path(overlay_path).name,
                 "project_id": self.selected_project_id or None,
                 "project_name": self.project_selector.currentText() if self.selected_project_id else None,
             }
-            insert_live_record(doc)
+            context = (generation, cam_index, overlay_path, is_ng, score_display, class_name, doc["cycle"], next_good, next_bad)
+            self._inflight = True  # backpressure until acknowledged
+            self._submit_storage(context, self._outbox.persist, doc, input_path, overlay_path)
         except Exception as exc:
+            self._inflight = False
+            self._storage_ready = False
             self._inspection_fault(f"Database/image persistence failed: {exc}")
             return
+        self.current_result_meta.setText("Saving inspection result…")
+        self._set_current_result(None)
 
+    def _submit_storage(self, context, task, *args):
+        if self._storage_future is not None:
+            raise RuntimeError("Inspection storage already busy")
+        future = self._storage_pool.submit(task, *args)
+        self._storage_future = future
+
+        def done(fut):
+            try:
+                result, error = fut.result(), None
+            except Exception as exc:
+                result, error = None, str(exc) or type(exc).__name__
+            try:
+                if not self._closing:
+                    self.storage_result.emit(context, result, error)
+            except RuntimeError:
+                pass
+
+        future.add_done_callback(done)
+
+    def _recover_storage(self):
+        if insert_live_record is None or get_today_live_counts is None:
+            raise RuntimeError("Inspection database service is unavailable")
+        self._outbox.flush()
+        return get_today_live_counts()
+
+    def _maybe_recover_storage(self):
+        if (self._closing or self._storage_ready or self._storage_future is not None
+                or self._inflight or time.monotonic() < self._storage_retry_at):
+            return
+        try:
+            self._submit_storage(None, self._recover_storage)
+        except Exception as exc:
+            self._storage_failed(str(exc))
+
+    def _storage_can_start(self):
+        if self._storage_ready and self._storage_future is None:
+            return True
+        self._maybe_recover_storage()
+        self.toast_requested.emit("Inspection storage not ready", "Wait for pending records and database counts to synchronize before starting.")
+        return False
+
+    def _storage_failed(self, message):
+        self._storage_ready = False
+        self._storage_retry_at = time.monotonic() + self._storage_backoff
+        self._storage_backoff = min(60.0, self._storage_backoff * 2)
+        self._inspection_fault(f"Database/image persistence failed: {message}. Check storage; pending records retry automatically.")
+
+    @QtCore.pyqtSlot(object, object, object)
+    def _apply_storage_result(self, context, result, error):
+        self._storage_future = None
+        if self._closing:
+            return
+        if context is None:
+            if error is not None:
+                self._storage_failed(error)
+                return
+            self.good = int(result["good"])
+            self.bad = int(result["bad"])
+            self._storage_ready = True
+            self._storage_backoff = 2.0
+            self._storage_retry_at = 0.0
+            self._refresh_summary()
+            if self.current_result.text() == "ERROR":
+                self.current_result_meta.setText("Storage synchronized. Start a new inspection session.")
+            return
+        self._inflight = False
+        generation, cam_index, overlay_path, is_ng, score_display, class_name, cycle, next_good, next_bad = context
+        if error is not None:
+            self._storage_failed(error)
+            return
+        if generation != self._generation:
+            # Old session's durable record is valid, but never paint it in a
+            # new session. Reconcile persisted totals before another start.
+            self._storage_ready = False
+            self._maybe_recover_storage()
+            return
+        position = self._dev_map[cam_index]
         self.good, self.bad = next_good, next_bad
         card = self.cards[position]
         card.set_image(overlay_path)
         card.set_result(is_ng, score_display, class_name)
-        self.current_result_meta.setText(f"Cycle {self.cycle_count} · Camera {position + 1:02d}")
+        self.current_result_meta.setText(f"Cycle {cycle} · Camera {position + 1:02d}")
         self._set_current_result(is_ng)
         self._last_is_ng = is_ng
         self._refresh_summary()
@@ -2322,7 +2411,7 @@ class LivePageQt6(QWidget):
     # Folder mode
     # ------------------------------------------------------------------
     def _start_folder_mode(self):
-        if self._closing:
+        if self._closing or not self._storage_can_start():
             return
         if not self._session_cfg.get("backend") or not self._session_cfg.get("weights"):
             if not self._configure_session():
@@ -2397,17 +2486,8 @@ class LivePageQt6(QWidget):
             self.camera_grid.setRowStretch(row, 1)
 
     def _init_counts_from_db(self):
-        if get_today_live_counts is None:
-            self._refresh_summary()
-            return
-        try:
-            counts = get_today_live_counts() or {}
-            self.good = int(counts.get("good", 0) or 0)
-            self.bad = int(counts.get("bad", 0) or 0)
-        except Exception:
-            self.good = 0
-            self.bad = 0
         self._refresh_summary()
+        self._maybe_recover_storage()
 
     def _refresh_summary(self):
         total = self.good + self.bad
@@ -2438,6 +2518,9 @@ class LivePageQt6(QWidget):
         self.health_device.setText(self._device_text())
 
     def _reset_all(self):
+        if self._inflight or self._storage_future is not None or not self._storage_ready:
+            self.toast_requested.emit("Inspection busy", "Wait until the current inspection and storage recovery finish before resetting counts.")
+            return
         answer = QMessageBox.question(
             self,
             "Reset Inspection Counts",
@@ -2459,6 +2542,7 @@ class LivePageQt6(QWidget):
         self.toast_requested.emit("Counts reset", "Displayed inspection counts and images were cleared.")
 
     def _tick(self):
+        self._maybe_recover_storage()
         elapsed = int(time.time() - self.start_time)
         hh = elapsed // 3600
         mm = (elapsed % 3600) // 60
@@ -2962,11 +3046,12 @@ class LivePageQt6(QWidget):
         except Exception:
             raise
 
-        futures = [f for f in (self._infer_future, self._anomaly_future) if f is not None]
+        futures = [f for f in (self._infer_future, self._anomaly_future, self._storage_future) if f is not None]
         if futures and wait(futures, timeout=2.0).not_done:
-            raise RuntimeError("Inference is still running; retry shutdown when the model finishes")
+            raise RuntimeError("Inference or storage is still running; retry shutdown when workers finish")
         self._infer_pool.shutdown(wait=True, cancel_futures=True)
         self._anomaly_pool.shutdown(wait=True, cancel_futures=True)
+        self._storage_pool.shutdown(wait=True, cancel_futures=False)
 
 
 LivePage = LivePageQt6

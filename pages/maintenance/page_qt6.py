@@ -1031,10 +1031,24 @@ class SystemMaintenancePageQt6(QWidget):
     # ------------------------------------------------------------------
     # Async runner
     # ------------------------------------------------------------------
+    def _admin_allowed(self):
+        try:
+            from db import Database
+            Database().validate_session(self.user, admin=True)
+            return True
+        except Exception:
+            QMessageBox.warning(self, "Access denied", "Account could not be verified. Sign in again or check database connectivity.")
+            return False
+
     def _run(self, operation, success, audit_action=None, busy_text="Working…"):
         self._set_busy(True, busy_text)
 
-        worker = Worker(operation)
+        def guarded_operation():
+            from db import Database
+            Database().validate_session(self.user, admin=True)
+            return operation()
+
+        worker = Worker(guarded_operation)
         self._workers.add(worker)
 
         def completed(result):
@@ -1407,6 +1421,8 @@ class SystemMaintenancePageQt6(QWidget):
         )
 
     def refresh_backups(self):
+        if not self._admin_allowed():
+            return
         paths = self._backup_paths()
         previous = (
             str(self._selected_backup_path)
@@ -1705,6 +1721,8 @@ class SystemMaintenancePageQt6(QWidget):
         self.refresh_health()
 
     def open_data_folder(self):
+        if not self._admin_allowed():
+            return
         path = Path(get_config().data_dir)
         path.mkdir(parents=True, exist_ok=True)
         QtGui.QDesktopServices.openUrl(
@@ -1712,6 +1730,8 @@ class SystemMaintenancePageQt6(QWidget):
         )
 
     def open_dependency_folder(self):
+        if not self._admin_allowed():
+            return
         path = _root() / "reports" / "dependencies"
         path.mkdir(parents=True, exist_ok=True)
         QtGui.QDesktopServices.openUrl(

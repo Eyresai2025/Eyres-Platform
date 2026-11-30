@@ -38,7 +38,7 @@ from pages.auth.login_qt6 import LoginWindow
 from ui.qt6.assets import asset_path
 
 
-APP_BUILD = "2026.11.20-qt6-lazy-startup-04-root-cause-fix"
+APP_BUILD = "2026.11.30-qt6-phase3-auth-hardening"
 
 _HIDDEN_CONSOLE_HWND = None
 
@@ -105,7 +105,12 @@ class ApplicationController(QtCore.QObject):
         # Password hashes/recovery answers are not needed in the UI session.
         user = {key: value for key, value in (user or {}).items()
                 if key not in {"password", "security_answer"}}
-        username = str(user.get("username") or "unknown")
+        if not user.get("username") or user.get("_id") is None or not user.get("active", True):
+            if self.login_window is not None:
+                self.login_window.set_workspace_loading(False)
+                QMessageBox.warning(self.login_window, "Sign in", "Account is unavailable. Sign in again.")
+            return
+        username = str(user["username"])
 
         if self.login_window is not None and hasattr(self.login_window, "set_workspace_loading"):
             self.login_window.set_workspace_loading(True)
@@ -115,6 +120,8 @@ class ApplicationController(QtCore.QObject):
             )
 
         try:
+            from db import Database
+            Database().validate_session(user)
             try:
                 record_audit_event(
                     "login",

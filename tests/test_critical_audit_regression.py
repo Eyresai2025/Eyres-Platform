@@ -16,6 +16,7 @@ from types import SimpleNamespace as NS
 from unittest import TestCase, mock
 from collections import deque
 from threading import BoundedSemaphore
+from uuid import uuid4
 import logging
 
 import cv2
@@ -60,7 +61,9 @@ class CriticalRegression(TestCase):
         image = Path(directory) / 'sample.png'
         image.write_bytes(b'sample-image')
         apply = method('pages/live/page_qt6.py', '_apply_infer_result', 'LivePageQt6',
-                       insert_live_record=persistence, QtCore=NS(QTimer=NS(singleShot=mock.Mock())))
+                       uuid4=uuid4)
+        complete = method('pages/live/page_qt6.py', '_apply_storage_result', 'LivePageQt6',
+                          QtCore=NS(QTimer=NS(singleShot=mock.Mock())))
         card = mock.Mock()
         page = NS(_inflight=True, _closing=False, _generation=2, _dev_map={0:0}, cards=[card],
                   _parse_score=lambda *a: ('Dimension','0.9',0.9), good=5, bad=4,
@@ -68,6 +71,20 @@ class CriticalRegression(TestCase):
                   selected_project_id='p1', project_selector=NS(currentText=lambda:'Project'),
                   _inspection_fault=mock.Mock(), current_result_meta=mock.Mock(),
                   _set_current_result=mock.Mock(), _refresh_summary=mock.Mock(), _kick_next_inference=mock.Mock())
+        page._outbox = NS(persist=persistence)
+        page._storage_failed = lambda msg: page._inspection_fault(msg)
+        def submit(context, task, doc, input_path, output_path):
+            page._test_completion = (context, task, doc)
+        page._submit_storage = submit
+        def finish():
+            context, task, doc = page._test_completion
+            try:
+                task(doc)
+            except Exception as exc:
+                complete(page, context, None, str(exc))
+            else:
+                complete(page, context, None, None)
+        page._finish_storage = finish
         return apply, page, image, card
 
     def test_db_failure_never_counts_success(self):
@@ -75,6 +92,8 @@ class CriticalRegression(TestCase):
             persist = mock.Mock(side_effect=OSError('Mongo unreachable'))
             apply, page, image, card = self._result_fixture(d, persist)
             apply(page, 2, 0, str(image), False, 'GOOD')
+            self.assertEqual((page.good, page.bad), (5,4))
+            page._finish_storage()
             self.assertEqual((page.good, page.bad), (5,4))
             page._inspection_fault.assert_called_once()
             card.set_result.assert_not_called()
@@ -85,6 +104,9 @@ class CriticalRegression(TestCase):
             apply, page, image, card = self._result_fixture(d, persist)
             persist.side_effect = lambda doc: self.assertEqual((page.good,page.bad), (5,4))
             apply(page, 2, 0, str(image), True, 'BAD 0.9')
+            self.assertEqual((page.good, page.bad), (5,4))
+            persist.assert_not_called()
+            page._finish_storage()
             self.assertEqual((page.good,page.bad), (5,5))
             self.assertIs(persist.call_args.args[0]['is_ng'], True)
             card.set_result.assert_called_once()

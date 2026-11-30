@@ -723,7 +723,7 @@ class UserManagementPageQt6(QWidget):
         super().__init__(parent)
         self.user = user or {}
         self.actor = str(self.user.get("username") or "unknown")
-        self.database = Database()
+        self.database = Database(actor=self.user)
 
         self._users = []
         self._selected_username: Optional[str] = None

@@ -40,8 +40,25 @@ def main():
             response = job / 'response.json'
             if response.exists():
                 continue
+
+            claimed = request.with_name("request.processing")
+
             try:
-                data = json.loads(request.read_text(encoding='utf-8'))
+                request.replace(claimed)
+            except (FileNotFoundError, PermissionError):
+                continue
+
+            try:
+                for attempt in range(20):
+                    try:
+                        data = json.loads(
+                            claimed.read_text(encoding="utf-8")
+                        )
+                        break
+                    except PermissionError:
+                        if attempt == 19:
+                            raise
+                        time.sleep(0.05)
                 if runtime is None:
                     runtime = import_runtime(device)
                 name = data['model']

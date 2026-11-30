@@ -11,11 +11,13 @@ Includes:
 
 from typing import Dict, Tuple
 import pymongo
+from bson import BSON
 import hashlib
 import base64
 import hmac
 import logging
 import os
+import re
 import secrets
 import atexit
 from datetime import datetime, time, timedelta
@@ -43,17 +45,24 @@ def hash_secret(value: str) -> str:
 
 
 def verify_secret(value: str, encoded: str) -> tuple[bool, bool]:
+    if not isinstance(encoded, str) or not encoded:
+        return False, False
     if encoded.startswith("pbkdf2_sha256$"):
         try:
             _, iterations, salt, expected = encoded.split("$", 3)
-            actual = hashlib.pbkdf2_hmac(
-                "sha256", value.encode("utf-8"), base64.b64decode(salt), int(iterations)
-            )
-            return hmac.compare_digest(actual, base64.b64decode(expected)), False
+            rounds = int(iterations)
+            salt_bytes = base64.b64decode(salt, validate=True)
+            expected_bytes = base64.b64decode(expected, validate=True)
+            if not 1 <= rounds <= 2_000_000 or len(salt_bytes) < 8 or len(expected_bytes) != 32:
+                return False, False
+            actual = hashlib.pbkdf2_hmac("sha256", value.encode("utf-8"), salt_bytes, rounds)
+            valid = hmac.compare_digest(actual, expected_bytes)
+            return valid, valid and rounds < _PASSWORD_ITERATIONS
         except (ValueError, TypeError):
             return False, False
     legacy = hashlib.sha256(value.encode("utf-8")).hexdigest()
-    return hmac.compare_digest(legacy, encoded), True
+    valid = bool(re.fullmatch(r"[0-9a-f]{64}", encoded)) and hmac.compare_digest(legacy, encoded)
+    return valid, valid
 
 
 # ----------------------------------------------------------------------
@@ -178,7 +187,7 @@ class MongoDB:
             return
 
         configured_password = os.getenv("EYRES_BOOTSTRAP_ADMIN_PASSWORD")
-        if not configured_password:
+        if not configured_password or configured_password == "change-this-before-first-run":
             logger.warning("Bootstrap admin skipped: set EYRES_BOOTSTRAP_ADMIN_PASSWORD on first run")
             return
         default_password = hash_secret(configured_password)
@@ -273,49 +282,74 @@ class Database:
     Uses MongoDB singleton above instead of creating a new client.
     """
 
-    def __init__(self, uri="mongodb://localhost:27017", db_name="eyres_qc"):
+    def __init__(self, uri="mongodb://localhost:27017", db_name="eyres_qc", *, actor=None):
         # Keep signature for backward compatibility, but use `mongo`
         self.db = mongo.db
         self.users = self.db["users"]
+        self.actor = dict(actor or {})
 
     def _hash(self, value: str) -> str:
         return hash_secret(value)
 
     # ----------------------- AUTH FUNCTIONS -----------------------
 
-    def find_user(self, username: str, password: str):
-        """Used by Login Window."""
+    def validate_session(self, actor, *, admin=False):
+        """Recheck a trusted in-process login snapshot against the current account."""
+        if not actor or not actor.get("username") or actor.get("_id") is None:
+            raise PermissionError("Sign in again to continue.")
         mongo.require_available()
-        user = self.users.find_one({"username": username})
-        if not user:
-            return None
-        if not user.get("active", True):
-            return None
-        now = datetime.utcnow()
-        locked_until = user.get("locked_until")
-        if locked_until and locked_until > now:
-            return None
-        if locked_until:
-            self.users.update_one({"_id": user["_id"]}, {"$unset": {"locked_until": ""},
-                "$set": {"failed_login_count": 0, "updated_at": now}})
-        valid, needs_upgrade = verify_secret(password, user.get("password", ""))
-        if not valid:
-            config = get_config()
-            attempts = int(user.get("failed_login_count", 0)) + 1
-            update = {"failed_login_count": attempts, "updated_at": now}
-            if attempts >= config.max_login_attempts:
-                update["locked_until"] = now + timedelta(minutes=config.lockout_minutes)
-            self.users.update_one({"_id": user["_id"]}, {"$set": update})
-            return None
-        if needs_upgrade:
-            self.users.update_one({"_id": user["_id"]}, {"$set": {
-                "password": hash_secret(password), "updated_at": datetime.utcnow()}})
-        user["role"] = normalize_role(user.get("role"))
-        user["active"] = bool(user.get("active", True))
-        self.users.update_one({"_id": user["_id"]}, {"$set": {
-            "failed_login_count": 0, "last_login_at": now, "updated_at": now},
-            "$unset": {"locked_until": ""}})
-        return user
+        current = self.users.find_one({"_id": actor["_id"], "username": actor["username"]},
+                                      {"password": 0, "security_answer": 0})
+        if (not current or not current.get("active", True)
+                or normalize_role(current.get("role")) != normalize_role(actor.get("role"))
+                or current.get("security_revision", 0) != actor.get("security_revision", 0)
+                or (admin and normalize_role(current.get("role")) != ADMIN)):
+            raise PermissionError("Account access changed. Sign in again to continue.")
+        return current
+
+    def _require_admin(self):
+        return self.validate_session(self.actor, admin=True)
+
+    def find_user(self, username: str, password: str):
+        """Conditional updates prevent stale credential/lockout writes across clients."""
+        mongo.require_available()
+        config = get_config()
+        for _ in range(8):
+            user = self.users.find_one({"username": username})
+            if not user or not user.get("active", True):
+                return None
+            now = datetime.utcnow()
+            locked_until = user.get("locked_until")
+            if locked_until and locked_until > now:
+                return None
+            valid, needs_upgrade = verify_secret(password, user.get("password", ""))
+            # Compare the exact security state that was read; missing legacy fields
+            # are intentionally matched using $exists rather than a default value.
+            condition = {"_id": user["_id"]}
+            for key in ("password", "active", "role", "security_revision", "failed_login_count", "locked_until"):
+                condition[key] = user[key] if key in user else {"$exists": False}
+            if not valid:
+                attempts = (0 if locked_until else int(user.get("failed_login_count", 0))) + 1
+                fields = {"failed_login_count": attempts, "updated_at": now}
+                if attempts >= config.max_login_attempts:
+                    fields["locked_until"] = now + timedelta(minutes=config.lockout_minutes)
+                update = {"$set": fields}
+                if locked_until and "locked_until" not in fields:
+                    update["$unset"] = {"locked_until": ""}
+            else:
+                fields = {"failed_login_count": 0, "last_login_at": now, "updated_at": now}
+                if needs_upgrade:
+                    fields["password"] = hash_secret(password)
+                update = {"$set": fields, "$unset": {"locked_until": ""}}
+            result = self.users.update_one(condition, update)
+            if not result.matched_count:
+                continue
+            if not valid:
+                return None
+            user["role"] = normalize_role(user.get("role"))
+            user["active"] = bool(user.get("active", True))
+            return user
+        return None  # fail closed under sustained conflicting updates
 
     def user_exists(self, username: str) -> bool:
         mongo.require_available()
@@ -325,6 +359,10 @@ class Database:
         self, username: str, password: str, email: str,
         sec_question: str, sec_answer: str
     ):
+        if os.getenv("EYRES_ALLOW_SELF_ENROLLMENT", "0") != "1":
+            raise PermissionError("Contact an administrator to create an account.")
+        if len(password) < 8:
+            raise ValueError("Password must contain at least 8 characters")
         if self.user_exists(username):
             raise ValueError("Username already exists")
 
@@ -345,11 +383,10 @@ class Database:
     def create_managed_user(self, username: str, password: str, email: str = "",
                             role: str = OPERATOR, active: bool = True):
         """Administrator-facing account provisioning API."""
-        mongo.require_available()
+        self._require_admin()
         username = username.strip()
         if not username or len(password) < 8:
             raise ValueError("Username is required and password must have at least 8 characters")
-        role = normalize_role(role)
         if role not in ROLES or self.user_exists(username):
             raise ValueError("Invalid role or username already exists")
         self.users.insert_one({
@@ -378,6 +415,10 @@ class Database:
         existing = self.get_user_by_provider_identity("google", provider_user_id)
         if existing:
             return existing
+        if os.getenv("EYRES_ALLOW_SELF_ENROLLMENT", "0") != "1":
+            raise PermissionError("Google account enrollment requires administrator approval.")
+        if self.get_user_by_email(email):
+            raise PermissionError("Existing account requires administrator-approved Google identity linking.")
 
         # Prefer the email local-part for the platform username, then make it unique.
         base = re.sub(r"[^a-zA-Z0-9_.-]", "_", email.split("@", 1)[0] or "google_user").strip("._-") or "google_user"
@@ -416,7 +457,8 @@ class Database:
         email = (email or "").strip().lower()
         if not email:
             return None
-        return self.users.find_one({"email": email})
+        return self.users.find_one({"email": {"$regex": "^" + re.escape(email) + "$", "$options": "i"}},
+                                   {"password": 0, "security_answer": 0})
 
     def get_user_by_provider_identity(self, provider: str, provider_user_id: str):
         """Return a user linked to an external identity (used by Phase 2 Google OAuth)."""
@@ -431,8 +473,8 @@ class Database:
         })
 
     def link_provider_identity(self, username: str, provider: str, provider_user_id: str, email: str = ""):
-        """Link an external identity to an existing user. OAuth flow is added in Phase 2."""
-        mongo.require_available()
+        """Trusted administrator provisioning API; never auto-link by email."""
+        self._require_admin()
         provider = (provider or "").strip().lower()
         provider_user_id = (provider_user_id or "").strip()
         if not provider or not provider_user_id:
@@ -440,6 +482,8 @@ class Database:
         user = self.users.find_one({"username": username})
         if not user:
             raise ValueError("User not found")
+        if user.get("provider_user_id") and (user.get("auth_provider") != provider or user["provider_user_id"] != provider_user_id):
+            raise PermissionError("Replacing a linked identity requires a separate reviewed migration.")
         existing = self.get_user_by_provider_identity(provider, provider_user_id)
         if existing and existing.get("_id") != user.get("_id"):
             raise ValueError("This external account is already linked to another user")
@@ -450,74 +494,58 @@ class Database:
         }
         if email and not user.get("email"):
             update["email"] = email.strip().lower()
-        self.users.update_one({"_id": user["_id"]}, {"$set": update})
+        condition = {"_id": user["_id"], "provider_user_id": user.get("provider_user_id", {"$exists": False})}
+        result = self.users.update_one(condition, {"$set": update, "$inc": {"security_revision": 1}})
+        if not result.matched_count:
+            raise PermissionError("Account changed; retry after review.")
 
     def list_users(self):
-        mongo.require_available()
+        self._require_admin()
         return list(self.users.find({}, {"password": 0, "security_answer": 0}).sort("username", 1))
 
     def set_user_role(self, username: str, role: str):
-        mongo.require_available()
-        role = normalize_role(role)
+        self._require_admin()
+        if role not in ROLES:
+            raise ValueError("Invalid role")
         if username == "admin" and role != ADMIN:
             raise ValueError("The bootstrap administrator cannot be demoted")
         result = self.users.update_one({"username": username}, {"$set": {
-            "role": role, "updated_at": datetime.utcnow()}})
+            "role": role, "updated_at": datetime.utcnow()}, "$inc": {"security_revision": 1}})
         if not result.matched_count:
             raise ValueError("User not found")
 
     def set_user_active(self, username: str, active: bool):
-        mongo.require_available()
+        self._require_admin()
         if username == "admin" and not active:
             raise ValueError("The bootstrap administrator cannot be disabled")
         result = self.users.update_one({"username": username}, {"$set": {
-            "active": bool(active), "updated_at": datetime.utcnow()}})
+            "active": bool(active), "updated_at": datetime.utcnow()}, "$inc": {"security_revision": 1}})
         if not result.matched_count:
             raise ValueError("User not found")
 
     def get_security_question(self, username: str):
-        user = self.users.find_one({"username": username})
-        if user:
-            return user.get("security_question")
+        # Legacy recovery interfaces must not disclose recovery questions.
         return None
 
     def verify_security_answer(self, username: str, answer: str) -> bool:
-        mongo.require_available()
-        user = self.users.find_one({"username": username})
-        if not user:
-            return False
-        valid, needs_upgrade = verify_secret(answer, user.get("security_answer", ""))
-        if valid and needs_upgrade:
-            self.users.update_one({"_id": user["_id"]}, {"$set": {
-                "security_answer": hash_secret(answer), "updated_at": datetime.utcnow()}})
-        return valid
+        return False
 
     def update_password(self, username: str, new_password: str):
-        self.users.update_one(
-            {"username": username},
-            {
-                "$set": {
-                    "password": hash_secret(new_password),
-                    "updated_at": datetime.utcnow(),
-                    "failed_login_count": 0,
-                }
-                , "$unset": {"locked_until": ""}
-            }
-        )
+        raise PermissionError("Security-question recovery is disabled. Contact an administrator.")
 
     def admin_reset_password(self, username: str, new_password: str):
-        mongo.require_available()
+        self._require_admin()
         if len(new_password) < 8:
             raise ValueError("Password must contain at least 8 characters")
         result = self.users.update_one({"username": username}, {"$set": {
             "password": hash_secret(new_password), "failed_login_count": 0,
-            "updated_at": datetime.utcnow()}, "$unset": {"locked_until": ""}})
+            "updated_at": datetime.utcnow()}, "$unset": {"locked_until": ""}, "$inc": {"security_revision": 1}})
         if not result.matched_count:
             raise ValueError("User not found")
 
     def clear_user_lockout(self, username: str):
         """Clear failed authentication attempts without changing the password."""
-        mongo.require_available()
+        self._require_admin()
         result = self.users.update_one(
             {"username": username},
             {
@@ -767,7 +795,28 @@ def insert_live_record(doc: Dict) -> None:
         coll = mongo.collection("live")
         if "inspection_datetime" not in doc:
             doc["inspection_datetime"] = datetime.utcnow()
-        coll.insert_one(doc)
+        if "inspection_id" in doc:
+            # The native unique _id index also protects replay after an ambiguous
+            # network error. Legacy records keep their ObjectId identities.
+            identity = doc["inspection_id"]
+            fingerprint = doc["payload_sha256"]
+            if not identity or not fingerprint:
+                raise ValueError("Inspection identity and payload digest are required")
+            record = {**doc, "_id": identity}
+            coll = coll.with_options(write_concern=pymongo.write_concern.WriteConcern(w="majority", wtimeout=get_config().service_timeout_ms))
+            # Keep the existing embedded-image schema. Oversized records stay
+            # in the outbox for operator recovery rather than being discarded.
+            if len(BSON.encode(record)) > 16 * 1024 * 1024:
+                raise ValueError("Inspection exceeds MongoDB's 16 MiB document limit; pending record retained")
+            with pymongo.timeout(get_config().service_timeout_ms / 1000):
+                result = coll.update_one(
+                    {"_id": identity, "inspection_id": identity, "payload_sha256": fingerprint},
+                    {"$setOnInsert": record}, upsert=True,
+                )
+        else:
+            result = coll.insert_one(doc)
+        if not result.acknowledged:
+            raise DatabaseUnavailableError("Inspection write was not acknowledged")
     except Exception as e:
         logger.exception("Live record insert failed")
         raise
