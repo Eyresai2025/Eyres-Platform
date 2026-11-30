@@ -231,11 +231,29 @@ class LucidArenaAdapter(CameraAdapter):
             copied = buffer_factory.copy(buf)
             width = int(copied.width)
             height = int(copied.height)
-            raw_type = ctypes.c_ubyte * (width * height)
-            raw = raw_type.from_address(ctypes.addressof(copied.pbytes))
-            return np.ctypeslib.as_array(raw).reshape((height, width)).copy()
-        except Exception:
-            return None
+            fmt = str(dev.nodemap["PixelFormat"].value).split(".")[-1]
+            formats = {"Mono8": (np.uint8, 1), "Mono16": (np.dtype("<u2"), 1),
+                       "RGB8": (np.uint8, 3), "BGR8": (np.uint8, 3), "BayerRG8": (np.uint8, 1)}
+            if fmt not in formats:
+                raise CameraAdapterError(f"Unsupported Lucid pixel format: {fmt}")
+            dtype, channels = formats[fmt]
+            size = width * height * channels * np.dtype(dtype).itemsize
+            pbytes = copied.pbytes
+            if width <= 0 or height <= 0 or getattr(copied, "is_incomplete", False):
+                raise CameraAdapterError("Incomplete Lucid image")
+            # Arena pbytes is expected to expose a ctypes array. Avoid reading
+            # beyond the buffer even if SDK metadata is inconsistent.
+            array_size = ctypes.sizeof(pbytes)
+            filled = int(getattr(copied, "size_filled", array_size))
+            if not isinstance(pbytes, ctypes.Array) or array_size < size or filled != size:
+                raise CameraAdapterError("Unexpected Lucid payload size (padding or incomplete frame)")
+            raw = (ctypes.c_ubyte * size).from_address(ctypes.addressof(pbytes))
+            frame = np.frombuffer(raw, dtype=dtype).reshape((height, width, channels) if channels > 1 else (height, width)).copy()
+            if fmt == "RGB8":
+                frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            elif fmt == "BayerRG8":
+                frame = cv2.cvtColor(frame, cv2.COLOR_BayerRGGB2BGR)
+            return frame
         finally:
             if buf is not None:
                 try:

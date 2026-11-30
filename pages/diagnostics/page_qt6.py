@@ -1492,7 +1492,9 @@ class ApplicationDiagnosticsPageQt6(QWidget):
         self._resize_log_columns()
 
     def shutdown(self):
-        pass
+        self.filter_timer.stop()
+        if self._workers:
+            raise RuntimeError("Diagnostics tasks are still running; retry shutdown")
 
     def _apply_style(self):
         self.setStyleSheet(PAGE_QSS)

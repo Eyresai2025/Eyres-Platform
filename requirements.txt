@@ -62,3 +62,6 @@ ultralytics==8.4.46
 ultralytics-thop==2.1.6
 urllib3==2.7.0
 Werkzeug==3.1.8
+
+# Supported Qt6 desktop runtime (legacy Qt5 modules are retained separately).
+PyQt6>=6.6,<7

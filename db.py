@@ -175,10 +175,6 @@ class MongoDB:
     def _create_default_users(self):
         admin_exists = self.db.users.find_one({"username": "admin"})
         if admin_exists:
-            self.db.users.update_one(
-                {"_id": admin_exists["_id"]},
-                {"$set": {"role": ADMIN, "active": True, "updated_at": datetime.utcnow()}},
-            )
             return
 
         configured_password = os.getenv("EYRES_BOOTSTRAP_ADMIN_PASSWORD")
@@ -773,7 +769,8 @@ def insert_live_record(doc: Dict) -> None:
             doc["inspection_datetime"] = datetime.utcnow()
         coll.insert_one(doc)
     except Exception as e:
-        print(f"[db] insert_live_record: failed to insert: {e}")
+        logger.exception("Live record insert failed")
+        raise
 
 def get_today_live_counts():
     """
@@ -794,19 +791,11 @@ def get_today_live_counts():
     today = datetime.utcnow().date()
     start_dt = datetime.combine(today, time.min)
 
-    # Get today's docs
-    docs = list(coll.find({"inspection_datetime": {"$gte": start_dt}}))
-
-    good = 0
-    bad = 0
-
-    for d in docs:
-        is_ng = bool(d.get("is_ng", False))
-
-        if is_ng:
-            bad += 1
-        else:
-            good += 1
+    end_dt = start_dt + timedelta(days=1)
+    window = {"inspection_datetime": {"$gte": start_dt, "$lt": end_dt},
+              "score_text": {"$not": {"$regex": "^ERROR:"}}}
+    good = coll.count_documents({**window, "is_ng": False})
+    bad = coll.count_documents({**window, "is_ng": True})
 
     total = good + bad
 
@@ -851,5 +840,5 @@ def get_recent_inspections(limit: int = 30):
         
         return list(cursor)
     except Exception as e:
-        print(f"[db] get_recent_inspections error: {e}")
-        return []
+        logger.exception("Inspection history query failed")
+        raise

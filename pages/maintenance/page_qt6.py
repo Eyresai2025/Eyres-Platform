@@ -1735,9 +1735,9 @@ class SystemMaintenancePageQt6(QWidget):
         self._resize_backup_columns()
 
     def shutdown(self):
-        # QThreadPool is global. We do not cancel unrelated application work.
-        # Local workers remove themselves from _workers when completed.
-        pass
+        # Do not delete a page while a local runnable can still call it.
+        if self._workers:
+            raise RuntimeError("Maintenance tasks are still running; retry shutdown")
 
     # ------------------------------------------------------------------
     # Styling

@@ -1694,7 +1694,8 @@ class MeasurementStudioPageQt6(QWidget):
         if self.worker and self.worker.isRunning():
             self.worker.requestInterruption()
             self.worker.quit()
-            self.worker.wait(1500)
+            if not self.worker.wait(1500):
+                raise RuntimeError("Measurement worker is still running")
 
     def _style(self):
         self.setStyleSheet(f"""

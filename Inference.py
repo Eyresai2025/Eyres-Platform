@@ -409,7 +409,7 @@ class UniversalDetectron2Inferencer:
         return dets, inst
 
 def detectron_predict_single(weights, image_path, out_dir, num_classes,
-                             device=None, score_thresh=0.5, cfg_file=None):
+                             device=None, score_thresh=0.5, cfg_file=None, inferencer=None):
     """
     Used by live.py:
     - runs Detectron on ONE image
@@ -423,7 +423,7 @@ def detectron_predict_single(weights, image_path, out_dir, num_classes,
     if img is None:
         raise RuntimeError(f"Cannot read image: {image_path}")
 
-    infer = UniversalDetectron2Inferencer(
+    infer = inferencer if inferencer is not None else UniversalDetectron2Inferencer(
         weights=weights,
         cfg_file=cfg_file,
         device=device,
@@ -446,7 +446,8 @@ def detectron_predict_single(weights, image_path, out_dir, num_classes,
 
     img_out = _ensure_dir(os.path.join(out_dir, "images"))
     save_p = os.path.join(img_out, os.path.basename(image_path))
-    cv2.imwrite(save_p, out_img)
+    if not cv2.imwrite(save_p, out_img):
+        raise IOError(f"Cannot save inference overlay: {save_p}")
 
     if dets:
         top = max(dets, key=lambda d: d.get("score", 0.0))

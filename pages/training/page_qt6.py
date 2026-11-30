@@ -2995,8 +2995,10 @@ class TrainingPageQt6(QWidget):
                 self._proc.terminate()
                 if not self._proc.waitForFinished(1500):
                     self._proc.kill()
+                    if not self._proc.waitForFinished(1500):
+                        raise RuntimeError("Training process is still running")
         except Exception:
-            pass
+            raise
 
         try:
             if self._dash_httpd is not None:

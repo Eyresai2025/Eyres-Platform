@@ -100,7 +100,12 @@ class ApplicationController(QtCore.QObject):
         startup. This keeps camera, AI and feature-page imports out of the
         login critical path.
         """
-        username = str((user or {}).get("username") or "unknown")
+        if self.main_window is not None:
+            return
+        # Password hashes/recovery answers are not needed in the UI session.
+        user = {key: value for key, value in (user or {}).items()
+                if key not in {"password", "security_answer"}}
+        username = str(user.get("username") or "unknown")
 
         if self.login_window is not None and hasattr(self.login_window, "set_workspace_loading"):
             self.login_window.set_workspace_loading(True)

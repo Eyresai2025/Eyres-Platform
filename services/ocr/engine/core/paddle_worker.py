@@ -75,8 +75,13 @@ def main():
             except Exception:
                 payload = {'ok': False, 'error': traceback.format_exc()}
             temp = job / 'response.tmp'
-            temp.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
-            temp.replace(response)
+            try:
+                temp.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+                temp.replace(response)
+            except FileNotFoundError:
+                # Parent may have timed out/cleaned up the completed job.
+                if job.is_dir():
+                    raise
         time.sleep(.005)
 
 

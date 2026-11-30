@@ -762,22 +762,14 @@ class LoginWindow(QWidget):
 
         try:
             db = self._get_db()
+            if not identity.verified_email:
+                raise GoogleAuthError("Google did not verify this email address.")
             user = db.get_user_by_provider_identity("google", identity.provider_user_id)
 
             if user is None:
-                if not identity.verified_email:
-                    raise GoogleAuthError("Google did not verify this email address.")
                 user = db.get_user_by_email(identity.email)
                 if user is not None:
-                    db.link_provider_identity(
-                        user.get("username", ""),
-                        "google",
-                        identity.provider_user_id,
-                        identity.email,
-                    )
-                    user = db.get_user_by_provider_identity(
-                        "google", identity.provider_user_id
-                    )
+                    raise GoogleAuthError("Existing account requires administrator-approved Google identity linking.")
                 else:
                     user = db.create_google_user(
                         identity.email, identity.name, identity.provider_user_id

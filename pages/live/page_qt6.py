@@ -27,7 +27,8 @@ import shutil
 import sys
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
 from typing import List
@@ -78,6 +79,8 @@ except Exception:
     insert_live_record = None
     load_camera_overrides = None
 
+
+LIVE_PENDING_LIMIT = 32
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 
@@ -580,8 +583,10 @@ class HistoryItem(QFrame):
 
         cam = int(inspection.get("cam_index", 0) or 0) + 1
         left = QLabel(f"Cam {cam} · {time_text}", objectName="HistoryText")
-        status = QLabel("NG" if inspection.get("is_ng", False) else "GOOD", objectName="HistoryStatus")
-        status.setProperty("mode", "ng" if inspection.get("is_ng", False) else "good")
+        invalid = type(inspection.get("is_ng")) is not bool or str(inspection.get("score_text", "")).startswith("ERROR:")
+        label = "ERROR" if invalid else ("NG" if inspection["is_ng"] else "GOOD")
+        status = QLabel(label, objectName="HistoryStatus")
+        status.setProperty("mode", "neutral" if invalid else ("ng" if inspection["is_ng"] else "good"))
         row.addWidget(left, 1)
         row.addWidget(status)
         box.addWidget(footer)
@@ -786,6 +791,12 @@ class CaptureWorker(QtCore.QObject):
         self.gain_map = gain_map or {}
         self._running = True
         self._cycle = 0
+        # Bound Qt queued frame notifications as well as the UI pending deque.
+        self._notification_slots = BoundedSemaphore(LIVE_PENDING_LIMIT)
+        self._delivered_frames = 0
+
+    def release_notification(self):
+        self._notification_slots.release()
 
     @QtCore.pyqtSlot()
     def stop(self):
@@ -797,6 +808,13 @@ class CaptureWorker(QtCore.QObject):
             hik = _load_hik_capture()
 
             def callback(cam_idx, frame_i, path):
+                if not self._running:
+                    return
+                if not self._notification_slots.acquire(blocking=False):
+                    self._running = False
+                    self.error.emit("Capture notifications exceeded the inspection backlog limit; uninspected frames remain on disk")
+                    return
+                self._delivered_frames += 1
                 self.frameCaptured.emit(int(cam_idx), int(frame_i), str(path))
 
             def exp_for(index):
@@ -831,6 +849,7 @@ class CaptureWorker(QtCore.QObject):
                 for cam_idx in self.cam_indices:
                     if not self._running:
                         break
+                    before = self._delivered_frames
                     hik.capture_multi(
                         indices=[cam_idx],
                         frames=1,
@@ -840,6 +859,8 @@ class CaptureWorker(QtCore.QObject):
                         gain_db=gain_for(cam_idx),
                         progress_cb=callback,
                     )
+                    if self._running and before == self._delivered_frames:
+                        raise RuntimeError(f"Camera {cam_idx} did not deliver an inspection frame")
                 self.cycleTick.emit(self._cycle)
 
             self.finished.emit()
@@ -851,8 +872,8 @@ class CaptureWorker(QtCore.QObject):
 
 class LivePageQt6(QWidget):
     toast_requested = pyqtSignal(str, str)
-    infer_result = pyqtSignal(int, str, bool, str)
-    anomaly_match_result = pyqtSignal(float, str, str, str)
+    infer_result = pyqtSignal(int, int, str, object, str)
+    anomaly_match_result = pyqtSignal(int, float, str, str, str)
 
     def __init__(self, user: dict | None = None, parent=None):
         super().__init__(parent)
@@ -894,15 +915,25 @@ class LivePageQt6(QWidget):
         self.cards: list[CameraCard] = []
         self._dev_map: dict[int, int] = {}
         self._pending = deque()
+        self._pending_limit = LIVE_PENDING_LIMIT
+        self._folder_iter = iter(())
+        self._generation = 0
+        self._closing = False
+        self._detectron_cache = None
+        self._detectron_key = None
         self._inflight = False
+        self._infer_future = None
+        self._anomaly_future = None
         self._current_input: dict[int, str] = {}
-        self._infer_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="eyres-live-infer")
+        self._infer_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="eyres-live-infer")
         self._anomaly_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="eyres-anomaly")
 
         self._yolo_infer = None
         self._yolo_weights = None
 
         # Anomaly state
+        self._anomaly_generation = 0
+        self._anomaly_busy = False
         self._anomaly_cam_index = None
         self._anomaly_last_frame = None
         self._last_good_template_path = None
@@ -1671,8 +1702,11 @@ class LivePageQt6(QWidget):
             self.selected_project_id = ""
 
         self.project_selector.blockSignals(False)
+        if previous != self.selected_project_id and (self._capture_running or self._inflight or self._pending):
+            self._stop_capture(clear_pending=True, quiet=True)
 
     def _project_changed(self, _index):
+        self._stop_capture(clear_pending=True, quiet=True)
         self.selected_project_id = str(self.project_selector.currentData() or "")
         self._update_context()
 
@@ -1696,6 +1730,8 @@ class LivePageQt6(QWidget):
         self._scan_thread.start()
 
     def _device_scan_done(self, devices, error):
+        if self._closing:
+            return
         self._detected_devices = list(devices or [])
         count = len(self._detected_devices)
 
@@ -1781,11 +1817,14 @@ class LivePageQt6(QWidget):
     # Session configuration + live capture
     # ------------------------------------------------------------------
     def _configure_session(self) -> bool:
+        if self._closing:
+            return False
         max_cams = max(1, min(8, len(self._detected_devices) or 8))
         dialog = LiveConfigDialog(max_cams=max_cams, initial=self._session_cfg, parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
 
+        self._stop_capture(clear_pending=True, quiet=True)
         self._session_cfg.update(dialog.values())
         self._infer_cfg.update({
             "backend": self._session_cfg["backend"],
@@ -1859,6 +1898,8 @@ class LivePageQt6(QWidget):
         self._start_live()
 
     def _start_live(self):
+        if self._closing:
+            return
         if not self._session_cfg.get("backend") or not self._session_cfg.get("weights"):
             if not self._configure_session():
                 return
@@ -1886,6 +1927,7 @@ class LivePageQt6(QWidget):
         count = min(int(self._session_cfg.get("num_cams") or 1), len(devices))
         cam_indices = [int(device.index) for device in devices[:count]]
 
+        self._stop_capture(clear_pending=True, quiet=True)
         self.context_mode.setText("Live Camera")
         self._prepare_run_dirs()
         self._make_capture_bridge(cam_indices, frames=0)
@@ -1897,8 +1939,6 @@ class LivePageQt6(QWidget):
         )
 
     def _make_capture_bridge(self, cam_indices, frames=0):
-        self._stop_capture(clear_pending=False, quiet=True)
-
         self._build_cards(len(cam_indices))
         self._dev_map = {cam_idx: index for index, cam_idx in enumerate(cam_indices)}
 
@@ -1936,7 +1976,7 @@ class LivePageQt6(QWidget):
         self._cap_worker.error.connect(self._on_capture_error)
         self._cap_worker.cycleTick.connect(self._on_cycle_tick)
         self._cap_worker.finished.connect(self._on_capture_finished)
-        self._cap_worker.finished.connect(self._cap_thread.quit)
+        self._cap_worker.finished.connect(self._cap_thread.quit, QtCore.Qt.ConnectionType.DirectConnection)
 
         self._cap_thread.start()
         self._capture_running = True
@@ -1979,6 +2019,12 @@ class LivePageQt6(QWidget):
         worker = self._cap_worker
         thread = self._cap_thread
 
+        if clear_pending:
+            self._generation += 1
+            self._pending.clear()
+            self._folder_iter = iter(())
+            self._current_input.clear()
+        self._capture_running = False
         try:
             if worker is not None:
                 worker.stop()
@@ -1988,18 +2034,20 @@ class LivePageQt6(QWidget):
         try:
             if thread is not None and thread.isRunning():
                 thread.quit()
-                thread.wait(2200)
+                if not thread.wait(2200):
+                    self._set_current_result(None)
+                    self.current_result.setText("ERROR")
+                    self.toast_requested.emit("Camera stop timeout", "Capture worker did not stop; retry after camera timeout")
+                    raise RuntimeError("Capture worker did not stop; retry after camera timeout")
         except Exception:
-            pass
+            raise
 
         self._capture_running = False
         self._cap_worker = None
         self._cap_thread = None
-
-        if clear_pending:
-            self._pending.clear()
-            self._inflight = False
-
+        if thread is not None:
+            thread.deleteLater()
+        self.pending_value.setText(str(len(self._pending)))
         self._set_live_running(False)
         self._update_health()
 
@@ -2011,27 +2059,48 @@ class LivePageQt6(QWidget):
     # ------------------------------------------------------------------
     @QtCore.pyqtSlot(int, int, str)
     def _on_frame_captured_and_enqueue(self, cam_index: int, frame_idx: int, img_path: str):
+        sender = self.sender()
+        if sender is not self._cap_worker or sender is None:
+            return
+        sender.release_notification()
+        if self._closing or not self._capture_running:
+            return
         if not img_path or not Path(img_path).is_file():
+            self._on_capture_error("Captured image is missing")
+            return
+        if len(self._pending) >= self._pending_limit:
+            self._inspection_fault("Inference backlog exceeded 32 frames; review uninspected captures before restarting.")
             return
         self._pending.append((cam_index, img_path))
         self.pending_value.setText(str(len(self._pending)))
         self._kick_next_inference()
 
     def _on_capture_error(self, message: str):
-        self._set_live_running(False)
-        self.toast_requested.emit("Capture error", str(message))
+        if self.sender() is not self._cap_worker:
+            return
+        self._inspection_fault(f"Capture error: {message}")
 
     def _on_capture_finished(self):
+        if self.sender() is not self._cap_worker:
+            return
         self._capture_running = False
         self._set_live_running(False)
         self._kick_next_inference()
 
     @QtCore.pyqtSlot(int)
     def _on_cycle_tick(self, number: int):
+        if self.sender() is not self._cap_worker:
+            return
         self.cycle_count = int(number)
         self.cycle_value.setText(str(number))
 
     def _kick_next_inference(self):
+        if self._closing:
+            return
+        if not self._pending and not self._inflight:
+            path = next(self._folder_iter, None)
+            if path is not None:
+                self._pending.append((0, path))
         if self._inflight or not self._pending:
             self.pending_value.setText(str(len(self._pending)))
             return
@@ -2061,6 +2130,7 @@ class LivePageQt6(QWidget):
                 pass
 
         self._inflight = True
+        generation = self._generation
         future = self._infer_pool.submit(
             self._run_inference_on_image,
             self._infer_cfg["backend"],
@@ -2068,54 +2138,70 @@ class LivePageQt6(QWidget):
             img_path,
             self._infer_cfg["out_dir"],
             self._infer_cfg.get("num_classes"),
+            self._infer_cfg.get("device"),
         )
+        self._infer_future = future
 
         def done(fut):
             try:
                 overlay, is_ng, score_text = fut.result()
             except Exception as exc:
-                overlay, is_ng, score_text = img_path, False, f"ERROR: {exc}"
-            self.infer_result.emit(cam_index, overlay or img_path, bool(is_ng), str(score_text))
+                overlay, is_ng, score_text = img_path, None, f"ERROR: {exc}"
+            try:
+                if not self._closing:
+                    self.infer_result.emit(generation, cam_index, overlay or img_path, is_ng, str(score_text))
+            except RuntimeError:
+                pass
 
         future.add_done_callback(done)
 
-    def _run_inference_on_image(self, backend, weights, image_path, out_dir, num_classes):
+    def _run_inference_on_image(self, backend, weights, image_path, out_dir, num_classes, device):
         if str(backend).lower() == "yolo":
-            return self._yolo_predict_and_save(weights, image_path, out_dir)
+            return self._yolo_predict_and_save(weights, image_path, out_dir, device)
 
         infer = _load_inference_module()
+        device = infer._resolve_device(device, allow_cpu_fallback=True)
+        checkpoint = Path(weights)
+        key = (str(checkpoint.resolve()), checkpoint.stat().st_mtime_ns, num_classes or 1, device)
+        if self._detectron_key != key:
+            self._detectron_cache = infer.UniversalDetectron2Inferencer(weights=weights, num_classes=num_classes or 1, device=device, fp16=False)
+            self._detectron_key = key
         return infer.detectron_predict_single(
             weights=weights,
             image_path=image_path,
             out_dir=out_dir,
             num_classes=(num_classes or 1),
+            device=device, inferencer=self._detectron_cache,
         )
 
-    def _ensure_yolo(self, weights: str):
-        if self._yolo_infer is not None and self._yolo_weights == weights:
+    def _ensure_yolo(self, weights: str, device):
+        if self._yolo_infer is not None and self._yolo_weights == (weights, device):
             return
         infer = _load_inference_module()
         self._yolo_infer = infer.UnifiedYOLOInferencer(
             weights=weights,
-            device=self._infer_cfg.get("device") or None,
+            device=device or None,
             allow_cpu_fallback=True,
         )
-        self._yolo_weights = weights
+        self._yolo_weights = (weights, device)
 
-    def _yolo_predict_and_save(self, weights: str, image_path: str, out_dir: str):
-        self._ensure_yolo(weights)
+    def _yolo_predict_and_save(self, weights: str, image_path: str, out_dir: str, device):
+        self._ensure_yolo(weights, device)
         infer = _load_inference_module()
 
         image = cv2.imread(image_path)
         if image is None:
             raise RuntimeError(f"Cannot read image: {image_path}")
 
-        detections, _ = self._yolo_infer.predict_image(image)
+        detections, result = self._yolo_infer.predict_image(image)
+        if result is None:
+            raise RuntimeError("YOLO returned no result object")
         visual = infer.draw_vis(image, detections)
 
         Path(out_dir).mkdir(parents=True, exist_ok=True)
         output = str(Path(out_dir) / Path(image_path).name)
-        cv2.imwrite(output, visual)
+        if not cv2.imwrite(output, visual):
+            raise IOError(f"Cannot save inference overlay: {output}")
 
         is_ng = len(detections) > 0
         if detections:
@@ -2128,61 +2214,84 @@ class LivePageQt6(QWidget):
 
         return output, is_ng, score
 
-    @QtCore.pyqtSlot(int, str, bool, str)
-    def _apply_infer_result(self, cam_index: int, overlay_path: str, is_ng: bool, score_text: str):
-        position = self._dev_map.get(cam_index, 0)
-        if self.cards:
-            position = max(0, min(position, len(self.cards) - 1))
-            card = self.cards[position]
-            card.set_image(overlay_path)
-
-            class_name, score_display, numeric_score = self._parse_score(score_text, is_ng)
-            card.set_result(is_ng, score_display, class_name)
-
-            if is_ng:
-                self.bad += 1
-            else:
-                self.good += 1
-
-            self.current_result_meta.setText(f"Cycle {self.cycle_count} · Camera {position + 1:02d}")
-            self._set_current_result(is_ng)
-
-        self._last_is_ng = bool(is_ng)
-        self._refresh_summary()
-
-        # Keep the original live database record structure and binary images.
-        if insert_live_record is not None:
-            try:
-                input_path = self._current_input.get(cam_index)
-                input_bytes = Path(input_path).read_bytes() if input_path and Path(input_path).is_file() else None
-                output_bytes = Path(overlay_path).read_bytes() if overlay_path and Path(overlay_path).is_file() else None
-
-                class_name, _score_display, numeric_score = self._parse_score(score_text, is_ng)
-                doc = {
-                    "cam_index": cam_index,
-                    "good_count": self.good,
-                    "bad_count": self.bad,
-                    "total_count": self.good + self.bad,
-                    "cycle": self.cycle_count,
-                    "inspection_type": str(self._infer_cfg.get("backend") or "").upper(),
-                    "score_text": score_text,
-                    "class_name": class_name,
-                    "score": numeric_score,
-                    "is_ng": bool(is_ng),
-                    "input_image": input_bytes,
-                    "output_image": output_bytes,
-                    "input_filename": Path(input_path).name if input_path else None,
-                    "output_filename": Path(overlay_path).name if overlay_path else None,
-                    "project_id": self.selected_project_id or None,
-                    "project_name": self.project_selector.currentText() if self.selected_project_id else None,
-                }
-                insert_live_record(doc)
-            except Exception as exc:
-                print(f"[live] failed to insert live record: {exc}")
-
-        self._current_input.pop(cam_index, None)
+    @QtCore.pyqtSlot(int, int, str, object, str)
+    def _apply_infer_result(self, generation, cam_index, overlay_path, is_ng, score_text):
         self._inflight = False
+        if self._closing:
+            return
+        if generation != self._generation:
+            self._kick_next_inference()
+            return
+        if type(is_ng) is not bool or score_text.startswith("ERROR:"):
+            self._inspection_fault(score_text)
+            return
+        if cam_index not in self._dev_map:
+            self._inspection_fault("Unknown camera result; review session configuration")
+            return
+        position = self._dev_map[cam_index]
+        if not 0 <= position < len(self.cards):
+            self._inspection_fault("Camera result does not match current card layout")
+            return
+        class_name, score_display, numeric_score = self._parse_score(score_text, is_ng)
+        next_good = self.good + int(not is_ng)
+        next_bad = self.bad + int(is_ng)
+        # Persist before presenting the result as a completed inspection.
+        # A write failure is not a GOOD/NG decision. Images remain on disk.
+        try:
+            if insert_live_record is None:
+                raise RuntimeError("Inspection database service is unavailable")
+            input_path = self._current_input.get(cam_index)
+            if not input_path:
+                raise RuntimeError("Input image context is missing")
+            input_bytes = Path(input_path).read_bytes()
+            output_bytes = Path(overlay_path).read_bytes()
+            if not input_bytes or not output_bytes:
+                raise RuntimeError("Empty inspection image")
+            doc = {
+                "cam_index": cam_index,
+                "good_count": next_good,
+                "bad_count": next_bad,
+                "total_count": next_good + next_bad,
+                "cycle": self.cycle_count,
+                "inspection_type": str(self._infer_cfg.get("backend") or "").upper(),
+                "score_text": score_text,
+                "class_name": class_name,
+                "score": numeric_score,
+                "is_ng": is_ng,
+                "input_image": input_bytes,
+                "output_image": output_bytes,
+                "input_filename": Path(input_path).name,
+                "output_filename": Path(overlay_path).name,
+                "project_id": self.selected_project_id or None,
+                "project_name": self.project_selector.currentText() if self.selected_project_id else None,
+            }
+            insert_live_record(doc)
+        except Exception as exc:
+            self._inspection_fault(f"Database/image persistence failed: {exc}")
+            return
+
+        self.good, self.bad = next_good, next_bad
+        card = self.cards[position]
+        card.set_image(overlay_path)
+        card.set_result(is_ng, score_display, class_name)
+        self.current_result_meta.setText(f"Cycle {self.cycle_count} · Camera {position + 1:02d}")
+        self._set_current_result(is_ng)
+        self._last_is_ng = is_ng
+        self._refresh_summary()
+        self._current_input.pop(cam_index, None)
         QtCore.QTimer.singleShot(0, self._kick_next_inference)
+
+    def _inspection_fault(self, message):
+        import logging
+        logging.getLogger(__name__).error("Inspection stopped: %s", message)
+        self._last_is_ng = None
+        self._set_current_result(None)
+        self.current_result.setText("ERROR")
+        self.current_result_meta.setText(str(message))
+        for card in self.cards:
+            card.set_result(None, "ERROR", "Uninspected")
+        self.toast_requested.emit("Inspection failed", str(message))
+        self._stop_capture(clear_pending=True, quiet=True)
 
     def _parse_score(self, text: str, is_ng: bool):
         value = str(text or "").strip()
@@ -2213,6 +2322,8 @@ class LivePageQt6(QWidget):
     # Folder mode
     # ------------------------------------------------------------------
     def _start_folder_mode(self):
+        if self._closing:
+            return
         if not self._session_cfg.get("backend") or not self._session_cfg.get("weights"):
             if not self._configure_session():
                 return
@@ -2248,10 +2359,7 @@ class LivePageQt6(QWidget):
         self._dev_map = {0: 0}
         self.cards[0].set_device(0, Path(folder).name or "Folder Input")
 
-        self._pending.clear()
-        self._inflight = False
-        for path in image_paths:
-            self._pending.append((0, path))
+        self._folder_iter = iter(image_paths)
 
         self.inspection_value.setText("FOLDER MODE")
         self.viewer_meta.setText(f"{len(image_paths)} image(s) queued for inference")
@@ -2417,8 +2525,10 @@ class LivePageQt6(QWidget):
             self._history_message("No previous inspections found.")
             return
 
-        total = len(inspections)
-        good = sum(1 for item in inspections if not item.get("is_ng", True))
+        valid = [item for item in inspections if type(item.get("is_ng")) is bool
+                 and not str(item.get("score_text", "")).startswith("ERROR:")]
+        total = len(valid)
+        good = sum(1 for item in valid if not item["is_ng"])
         bad = total - good
         ratio = bad / total * 100.0 if total else 0.0
         cameras = len({int(item.get("cam_index", 0) or 0) for item in inspections})
@@ -2727,6 +2837,12 @@ class LivePageQt6(QWidget):
         self._run_template_match_async(good_path, bad_path, threshold)
 
     def _run_template_match_async(self, good_path: str, bad_path: str, threshold: float):
+        if self._closing or self._anomaly_busy:
+            self.toast_requested.emit("Anomaly comparison busy", "Wait for the current comparison to finish.")
+            return
+        self._anomaly_busy = True
+        self._anomaly_generation += 1
+        generation = self._anomaly_generation
         self.anomalyPreviewLabel.setPixmap(QtGui.QPixmap())
         self.anomalyPreviewLabel.setText("Processing anomaly comparison…")
         self._set_anomaly_result("neutral", "PROCESSING")
@@ -2737,13 +2853,19 @@ class LivePageQt6(QWidget):
             str(bad_path),
             float(threshold),
         )
+        self._anomaly_future = future
 
         def done(fut):
             try:
                 similarity, overlay, decision, bad = fut.result()
-                self.anomaly_match_result.emit(float(similarity), str(overlay), str(decision), str(bad))
+                result = (float(similarity), str(overlay), str(decision), str(bad))
             except Exception as exc:
-                self.anomaly_match_result.emit(-1.0, "", f"ERROR:{exc}", str(bad_path))
+                result = (-1.0, "", f"ERROR:{exc}", str(bad_path))
+            if not self._closing:
+                try:
+                    self.anomaly_match_result.emit(generation, *result)
+                except RuntimeError:
+                    pass
 
         future.add_done_callback(done)
 
@@ -2756,8 +2878,11 @@ class LivePageQt6(QWidget):
         )
         return similarity, overlay_path, decision, bad_path
 
-    @QtCore.pyqtSlot(float, str, str, str)
-    def _apply_anomaly_match_result(self, similarity, overlay_path, decision, bad_path):
+    @QtCore.pyqtSlot(int, float, str, str, str)
+    def _apply_anomaly_match_result(self, generation, similarity, overlay_path, decision, bad_path):
+        self._anomaly_busy = False
+        if self._closing or generation != self._anomaly_generation:
+            return
         if decision.startswith("ERROR:"):
             self._set_anomaly_result("ng", "ERROR")
             self.anomalyPreviewLabel.setText(decision[6:])
@@ -2789,6 +2914,7 @@ class LivePageQt6(QWidget):
         )
 
     def _handle_anomaly_clear(self):
+        self._anomaly_generation += 1
         self.anomalyPreviewLabel.clear()
         self.anomalyPreviewLabel.setText("Live preview will appear here")
         self._anomaly_last_frame = None
@@ -2818,6 +2944,8 @@ class LivePageQt6(QWidget):
     # Shutdown
     # ------------------------------------------------------------------
     def shutdown(self):
+        self._closing = True
+        self._anomaly_generation += 1
         self._stop_anomaly_preview()
         try:
             self.timer.stop()
@@ -2829,19 +2957,16 @@ class LivePageQt6(QWidget):
         try:
             if self._scan_thread is not None and self._scan_thread.isRunning():
                 self._scan_thread.quit()
-                self._scan_thread.wait(800)
+                if not self._scan_thread.wait(800):
+                    raise RuntimeError("Camera discovery still running")
         except Exception:
-            pass
+            raise
 
-        try:
-            self._infer_pool.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            pass
-
-        try:
-            self._anomaly_pool.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            pass
+        futures = [f for f in (self._infer_future, self._anomaly_future) if f is not None]
+        if futures and wait(futures, timeout=2.0).not_done:
+            raise RuntimeError("Inference is still running; retry shutdown when the model finishes")
+        self._infer_pool.shutdown(wait=True, cancel_futures=True)
+        self._anomaly_pool.shutdown(wait=True, cancel_futures=True)
 
 
 LivePage = LivePageQt6

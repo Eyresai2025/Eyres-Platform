@@ -215,6 +215,8 @@ class PLCPageQt6(QWidget):
 
         self.plc_worker = PLCWorker(self)
         self.data_storage = DataStorage()
+        self._jobs = []
+        self._closing = False
 
         self.available_tags: List[str] = []
         self.cached_all_tags: List[str] = []
@@ -890,6 +892,14 @@ class PLCPageQt6(QWidget):
         self.plc_worker.error_signal.connect(self.on_error)
         self.plc_worker.tags_retrieved.connect(self.on_tags_retrieved)
 
+    def _start_job(self, target, args=()):
+        if self._closing:
+            return
+        self._jobs = [job for job in self._jobs if job.is_alive()]
+        job = threading.Thread(target=target, args=args, daemon=True)
+        self._jobs.append(job)
+        job.start()
+
     def connect_to_plc(self):
         ip = self.ip_edit.text().strip()
         slot = self.slot_spin.value()
@@ -909,10 +919,12 @@ class PLCPageQt6(QWidget):
             simulation = bool(self.plc_worker.simulation)
             self.connection_finished.emit(success, simulation, ip)
 
-        threading.Thread(target=job, daemon=True).start()
+        self._start_job(job)
 
     @QtCore.pyqtSlot(bool, bool, str)
     def _on_connection_finished(self, success, simulation, ip):
+        if self._closing:
+            return
         self.is_connected = bool(success or simulation)
 
         if success:
@@ -958,7 +970,7 @@ class PLCPageQt6(QWidget):
         self.health_subtitle.setText("Retrieving tags from PLC…")
         self.log_message("Retrieving tags from PLC...")
 
-        threading.Thread(target=self.plc_worker.get_all_tags, daemon=True).start()
+        self._start_job(self.plc_worker.get_all_tags)
 
     @QtCore.pyqtSlot(list)
     def on_tags_retrieved(self, tags):
@@ -1036,7 +1048,7 @@ class PLCPageQt6(QWidget):
             mapping, fixes, unresolved = mapper.map_specific_tags(list(SPECIFIC_TAGS))
             self.mapping_finished.emit(mapping, fixes, unresolved)
 
-        threading.Thread(target=job, daemon=True).start()
+        self._start_job(job)
 
     @QtCore.pyqtSlot(object, object, object)
     def _on_mapping_finished(self, mapping, fixes, unresolved):
@@ -1180,11 +1192,7 @@ class PLCPageQt6(QWidget):
             return
 
         self.plc_worker.batch_size = self.batch_spin.value()
-        threading.Thread(
-            target=self.plc_worker.read_single_cycle,
-            args=(list(self.read_tags),),
-            daemon=True,
-        ).start()
+        self._start_job(self.plc_worker.read_single_cycle, (list(self.read_tags),))
         self.log_message("Performed single read operation")
 
     def _setup_storage(self):
@@ -1437,17 +1445,14 @@ class PLCPageQt6(QWidget):
         self._sync_context()
 
     def shutdown(self):
-        try:
-            self.stop_reading(quiet=True)
-        except Exception:
-            pass
-
-        try:
-            self.plc_worker.shutdown()
-            self.plc_worker.wait(1500)
-        except Exception:
-            pass
-
+        self._closing = True
+        self.stop_reading(quiet=True)
+        # Let pending connect/tag/map/read jobs finish before closing the driver.
+        for job in self._jobs:
+            job.join(timeout=1.5)
+            if job.is_alive():
+                raise RuntimeError("PLC background job is still running; retry shutdown")
+        self.plc_worker.shutdown()
         self.data_storage.close()
 
     # -----------------------------------------------------------------

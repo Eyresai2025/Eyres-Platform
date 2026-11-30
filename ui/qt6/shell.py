@@ -1055,32 +1055,27 @@ class MainShellWindow(QMainWindow):
         else:
             self.toast_message("Page refreshed", f"{self.specs[self._active_key].title} is ready.")
 
+    def _shutdown_pages(self):
+        import logging
+        failures = []
+        for name in ("ocr", "capture", "annotation", "augmentation", "training", "live",
+                     "measurement", "plc", "demo", "maintenance", "diagnostics"):
+            page = getattr(self, name + "_page", None)
+            if page is not None:
+                try:
+                    page.shutdown()
+                except Exception:
+                    logging.getLogger(__name__).exception("Shutdown failed: %s", name)
+                    failures.append(name)
+        if any(thread.isRunning() for thread in self.findChildren(QtCore.QThread)):
+            failures.append("active Qt worker")
+        if failures:
+            self.toast_message("Shutdown incomplete", "Retry after workers finish: " + ", ".join(failures))
+        return failures
+
     def _logout(self):
-        if self.ocr_page is not None:
-            self.ocr_page.shutdown()
-        try:
-            if self.capture_page is not None:
-                self.capture_page.shutdown()
-            if self.annotation_page is not None:
-                self.annotation_page.shutdown()
-            if self.augmentation_page is not None:
-                self.augmentation_page.shutdown()
-            if self.training_page is not None:
-                self.training_page.shutdown()
-            if self.live_page is not None:
-                self.live_page.shutdown()
-            if self.measurement_page is not None:
-                self.measurement_page.shutdown()
-            if self.plc_page is not None:
-                self.plc_page.shutdown()
-            if self.demo_page is not None:
-                self.demo_page.shutdown()
-            if self.maintenance_page is not None:
-                self.maintenance_page.shutdown()
-            if self.diagnostics_page is not None:
-                self.diagnostics_page.shutdown()
-        except Exception:
-            pass
+        if self._shutdown_pages():
+            return
         try:
             record_audit_event("logout", actor=self.session_user.username)
         except Exception:
@@ -1111,31 +1106,9 @@ class MainShellWindow(QMainWindow):
         self.header.set_compact(compact)
 
     def closeEvent(self, event):
-        if self.ocr_page is not None:
-            self.ocr_page.shutdown()
-        try:
-            if self.capture_page is not None:
-                self.capture_page.shutdown()
-            if self.annotation_page is not None:
-                self.annotation_page.shutdown()
-            if self.augmentation_page is not None:
-                self.augmentation_page.shutdown()
-            if self.training_page is not None:
-                self.training_page.shutdown()
-            if self.live_page is not None:
-                self.live_page.shutdown()
-            if self.measurement_page is not None:
-                self.measurement_page.shutdown()
-            if self.plc_page is not None:
-                self.plc_page.shutdown()
-            if self.demo_page is not None:
-                self.demo_page.shutdown()
-            if self.maintenance_page is not None:
-                self.maintenance_page.shutdown()
-            if self.diagnostics_page is not None:
-                self.diagnostics_page.shutdown()
-        except Exception:
-            pass
+        if self._shutdown_pages():
+            event.ignore()
+            return
         try:
             record_audit_event("application_close", actor=self.session_user.username)
         except Exception:

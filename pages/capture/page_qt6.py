@@ -2335,12 +2335,14 @@ class CapturePageQt6(QWidget):
 
     def shutdown(self):
         self.stop_preview()
-        try:
-            if self._capture_worker and self._capture_worker.isRunning():
-                self._capture_worker.stop()
-                self._capture_worker.wait(1500)
-        except Exception:
-            pass
+        if self._capture_worker and self._capture_worker.isRunning():
+            self._capture_worker.stop()
+        for worker in (self._capture_worker, self._preview_worker,
+                       self._settings_worker, self._discovery_worker):
+            if worker is not None and worker.isRunning():
+                worker.requestInterruption()
+                if not worker.wait(1500):
+                    raise RuntimeError("Camera worker is still running; retry shutdown")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
