@@ -8,7 +8,7 @@ from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, get_ident
 import sqlite3
-
+from contextlib import closing
 from services.inspection import outbox as module
 from services.inspection.outbox import InspectionOutbox, scoped_outbox_path
 from test_critical_audit_regression import method
@@ -123,7 +123,7 @@ class OutboxTests(TestCase):
 
     def test_corrupt_payload_retained_and_not_sent(self):
         self.enqueue()
-        with sqlite3.connect(self.path) as conn:
+        with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute('UPDATE pending SET input_image=?', (b'corrupt',))
         with self.assertRaises(RuntimeError): self.box.flush()
         self.writer.assert_not_called()
