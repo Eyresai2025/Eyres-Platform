@@ -24,7 +24,7 @@ try {
     New-Item -ItemType Directory -Path $Build, $Installer | Out-Null
     Run-Checked $Python @("-m", "tools.stage_release", $Stage)
     Run-Checked $Python @("-m", "tools.stage_release", $Stage, "--verify", "--strict")
-    Run-Checked $BuildPython @("-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed", "--name", "EYRES", "--icon", "ui\assets\app.ico", "--distpath", $Dist, "--workpath", (Join-Path $Build "work"), "--specpath", $Build, "deployment\windows\launcher.py")
+    Run-Checked $BuildPython @("-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed", "--name", "EYRES", "--icon", (Join-Path $Root "ui\assets\app.ico"), "--distpath", $Dist, "--workpath", (Join-Path $Build "work"), "--specpath", $Build, "deployment\windows\launcher.py")
     Run-Checked $Python @("-m", "tools.stage_release", $Stage, "--verify", "--strict")
     Run-Checked $ISCC @("/DPayloadDir=$Stage", "/DLauncherDir=$Dist", "/DReleaseVersion=$Version", "/O$Installer", "deployment\windows\release_installer.iss")
     & $Python -m pip freeze | Set-Content -Encoding UTF8 (Join-Path $Build "platform-environment.txt")
