@@ -2188,20 +2188,11 @@ class LivePageQt6(QWidget):
         self.pending_value.setText(str(len(self._pending)))
         self._current_input[cam_index] = img_path
 
-        ip_dir = self._infer_cfg.get("ip_dir")
-        if ip_dir:
-            try:
-                Path(ip_dir).mkdir(parents=True, exist_ok=True)
-                target = Path(ip_dir) / Path(img_path).name
-                if not target.exists():
-                    shutil.copy2(img_path, target)
-            except Exception:
-                pass
-
         self._inflight = True
         generation = self._generation
         future = self._infer_pool.submit(
-            self._run_inference_on_image,
+            self._prepare_and_run_inference,
+            self._infer_cfg.get("ip_dir"),
             self._infer_cfg["backend"],
             self._infer_cfg["weights"],
             img_path,
@@ -2224,6 +2215,19 @@ class LivePageQt6(QWidget):
 
         future.add_done_callback(done)
 
+    def _prepare_and_run_inference(self, ip_dir, backend, weights, image_path, out_dir, num_classes, device):
+        # Preserve existing best-effort archival copy, but keep disk I/O off Qt.
+        if ip_dir:
+            try:
+                Path(ip_dir).mkdir(parents=True, exist_ok=True)
+                target = Path(ip_dir) / Path(image_path).name
+                if not target.exists():
+                    shutil.copy2(image_path, target)
+            except Exception:
+                pass
+        from app_core.runtime_metrics import timed_call
+        return timed_call("live_inference", self._run_inference_on_image, backend, weights, image_path, out_dir, num_classes, device)
+
     def _run_inference_on_image(self, backend, weights, image_path, out_dir, num_classes, device):
         if str(backend).lower() == "yolo":
             return self._yolo_predict_and_save(weights, image_path, out_dir, device)
@@ -2244,7 +2248,9 @@ class LivePageQt6(QWidget):
         )
 
     def _ensure_yolo(self, weights: str, device):
-        if self._yolo_infer is not None and self._yolo_weights == (weights, device):
+        checkpoint = Path(weights)
+        key = (str(checkpoint.resolve()), checkpoint.stat().st_mtime_ns, checkpoint.stat().st_size, device)
+        if self._yolo_infer is not None and self._yolo_weights == key:
             return
         infer = _load_inference_module()
         self._yolo_infer = infer.UnifiedYOLOInferencer(
@@ -2252,7 +2258,7 @@ class LivePageQt6(QWidget):
             device=device or None,
             allow_cpu_fallback=True,
         )
-        self._yolo_weights = (weights, device)
+        self._yolo_weights = key
 
     def _yolo_predict_and_save(self, weights: str, image_path: str, out_dir: str, device):
         self._ensure_yolo(weights, device)
@@ -2346,7 +2352,8 @@ class LivePageQt6(QWidget):
     def _submit_storage(self, context, task, *args):
         if self._storage_future is not None:
             raise RuntimeError("Inspection storage already busy")
-        future = self._storage_pool.submit(task, *args)
+        from app_core.runtime_metrics import timed_call
+        future = self._storage_pool.submit(timed_call, "live_storage", task, *args)
         self._storage_future = future
 
         def done(fut):
@@ -3128,6 +3135,11 @@ class LivePageQt6(QWidget):
         self._infer_pool.shutdown(wait=True, cancel_futures=True)
         self._anomaly_pool.shutdown(wait=True, cancel_futures=True)
         self._storage_pool.shutdown(wait=True, cancel_futures=False)
+        # Release model references only after all inference work has stopped.
+        self._yolo_infer = None
+        self._yolo_weights = None
+        self._detectron_cache = None
+        self._detectron_key = None
 
 
 LivePage = LivePageQt6

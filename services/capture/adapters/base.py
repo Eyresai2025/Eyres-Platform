@@ -128,7 +128,20 @@ def save_frame(
         for c in (device.serial or device.backend_id or "camera")
     )
     path = folder / f"{stem}_{sequence:04d}{extension}"
-    if not cv2.imwrite(str(path), frame):
+    # Default remains OpenCV's existing encoding settings. Explicit PNG tuning
+    # changes compression only, never pixels or the chosen filename/format.
+    raw_level = os.getenv("EYRES_CAPTURE_PNG_LEVEL")
+    if path.suffix.lower() == ".png" and raw_level is not None:
+        try:
+            level = int(raw_level)
+            if not 0 <= level <= 9:
+                raise ValueError
+        except ValueError as exc:
+            raise CameraAdapterError("EYRES_CAPTURE_PNG_LEVEL must be 0..9") from exc
+        saved = cv2.imwrite(str(path), frame, [cv2.IMWRITE_PNG_COMPRESSION, level])
+    else:
+        saved = cv2.imwrite(str(path), frame)
+    if not saved:
         raise CameraAdapterError(f"Could not save image: {path}")
     return str(path)
 

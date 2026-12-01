@@ -25,7 +25,7 @@ def draw_vis(img_bgr, dets, alpha_mask=0.35, box_th=2, font_scale=0.6):
     - Clamps boxes to image bounds.
     """
     out = img_bgr.copy()
-    overlay = out.copy()
+    overlay = None
     H, W = out.shape[:2]
 
     for i, d in enumerate(dets):
@@ -42,6 +42,8 @@ def draw_vis(img_bgr, dets, alpha_mask=0.35, box_th=2, font_scale=0.6):
             m = (m > 0).astype(np.uint8)
             if m.shape[:2] != (H, W):
                 m = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)
+            if overlay is None:
+                overlay = img_bgr.copy()
             overlay[m == 1] = np.array(color, dtype=np.uint8)
 
         # ---- BOUNDING BOX (clamped) ----
@@ -64,7 +66,8 @@ def draw_vis(img_bgr, dets, alpha_mask=0.35, box_th=2, font_scale=0.6):
                 cv2.circle(out, (int(kx), int(ky)), 2, color, -1)
 
     # Blend colored overlay for masks
-    out = cv2.addWeighted(overlay, alpha_mask, out, 1 - alpha_mask, 0)
+    # Blend against the original even without masks to preserve exact legacy pixels.
+    out = cv2.addWeighted(img_bgr if overlay is None else overlay, alpha_mask, out, 1 - alpha_mask, 0)
     return out
 
 def _ensure_dir(p):

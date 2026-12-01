@@ -269,7 +269,21 @@ def main() -> int:
     controller = ApplicationController(app)
     app.controller = controller  # keep controller alive for the full process
     controller.start()
-    return app.exec()
+    from app_core.config import get_config
+    from app_core.runtime_metrics import RuntimeMonitor
+    monitor = None
+    try:
+        config = get_config()
+        monitor = RuntimeMonitor(config.log_dir, config.data_dir)
+        monitor.start()
+    except Exception:
+        # Monitoring is observational and must not prevent application startup.
+        pass
+    try:
+        return app.exec()
+    finally:
+        if monitor is not None:
+            monitor.stop()
 
 
 if __name__ == "__main__":
