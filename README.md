@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">EYRES AI Inspection Platform</h1>
-<p align="center"><b>Version 1.1 — Platform Foundation</b></p>
+<p align="center"><b>Version 1.1.7-rc.1 — Production-readiness candidate</b></p>
 
 ## Overview
 
@@ -31,7 +31,7 @@ live inference.
 
 ## Quick start
 
-Use Python 3.10 or 3.11 on Windows. GPU training requires a compatible NVIDIA
+Use Python 3.11 on Windows for the qualified release profile. GPU training requires a compatible NVIDIA
 driver and the CUDA build pinned in `requirements.txt`.
 
 ```powershell
@@ -63,12 +63,20 @@ Always launch the supported entry point with `python Main_GUI.py`.
 ## Verification
 
 ```powershell
-python -m unittest discover -s tests -v
+python -m pip install -r requirements-dev.txt
+python -m pytest tests -q
 python -m compileall .
 ```
 
 Hardware workflows must additionally be validated with the actual camera, PLC,
 GPU, and MongoDB versions used on the inspection machine.
+
+## Production deployment
+
+Use `docs/PHASE6_PRODUCTION_READINESS.md` for the release gates, separate
+Python runtime, Windows launcher/installer build, recovery rehearsal, and
+physical qualification. Release-candidate source is not a certified production
+installation.
 
 ## Engineering documentation
 

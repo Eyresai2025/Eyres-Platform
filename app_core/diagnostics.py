@@ -56,7 +56,7 @@ def recent_timings(limit=100) -> list[dict]:
 
 def system_snapshot() -> dict:
     packages = {}
-    for name in ("PyQt5", "pymongo", "opencv-python", "numpy", "torch", "torchvision", "pylogix"):
+    for name in ("PyQt6", "PyQt6-Qt6", "PyQt6-sip", "PyQt5", "pymongo", "opencv-python", "numpy", "torch", "torchvision", "pylogix"):
         try:
             packages[name] = metadata.version(name)
         except metadata.PackageNotFoundError:

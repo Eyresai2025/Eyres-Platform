@@ -36,9 +36,7 @@ from app_core.error_boundary import install_exception_hook
 from app_core.logging_config import configure_logging
 from pages.auth.login_qt6 import LoginWindow
 from ui.qt6.assets import asset_path
-
-
-APP_BUILD = "2026.11.30-qt6-phase3-auth-hardening"
+from app_core.version import APP_BUILD
 
 _HIDDEN_CONSOLE_HWND = None
 

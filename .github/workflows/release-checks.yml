@@ -1,0 +1,17 @@
+name: Release source checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  source-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m compileall -q app_core pages services tools ui deployment tests Main_GUI.py db.py Inference.py
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest tests/test_phase6_release.py tests/test_backup_contract.py tests/test_sbom_contract.py -q

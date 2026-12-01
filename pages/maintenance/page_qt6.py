@@ -1159,7 +1159,7 @@ class SystemMaintenancePageQt6(QWidget):
         requirements = project_root / "requirements.txt"
         bom, report = build_sbom(requirements)
 
-        output = project_root / "reports" / "dependencies"
+        output = get_config().data_dir / "reports" / "dependencies"
         output.mkdir(parents=True, exist_ok=True)
         (output / "sbom.cdx.json").write_text(
             json.dumps(bom, indent=2),
@@ -1302,7 +1302,7 @@ class SystemMaintenancePageQt6(QWidget):
         requirements = project_root / "requirements.txt"
         bom, report = build_sbom(requirements)
 
-        output = project_root / "reports" / "dependencies"
+        output = get_config().data_dir / "reports" / "dependencies"
         output.mkdir(parents=True, exist_ok=True)
 
         sbom_path = output / "sbom.cdx.json"
@@ -1732,7 +1732,7 @@ class SystemMaintenancePageQt6(QWidget):
     def open_dependency_folder(self):
         if not self._admin_allowed():
             return
-        path = _root() / "reports" / "dependencies"
+        path = get_config().data_dir / "reports" / "dependencies"
         path.mkdir(parents=True, exist_ok=True)
         QtGui.QDesktopServices.openUrl(
             QtCore.QUrl.fromLocalFile(str(path))

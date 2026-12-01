@@ -9,6 +9,11 @@ import platform
 import re
 import sys
 from uuid import uuid4
+# Support both python -m tools.generate_sbom and the legacy direct invocation.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app_core.version import VERSION
 
 NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*(?:==\s*([^\s;]+))?")
 
@@ -67,7 +72,7 @@ def build(requirements: Path) -> tuple[dict, dict]:
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     bom = {"bomFormat": "CycloneDX", "specVersion": "1.5", "serialNumber": f"urn:uuid:{uuid4()}",
            "version": 1, "metadata": {"timestamp": now,
-           "component": {"type": "application", "name": "EYRES AI Inspection Platform", "version": "1.1.6"},
+           "component": {"type": "application", "name": "EYRES AI Inspection Platform", "version": VERSION},
            "properties": [{"name": "eyres:python", "value": platform.python_version()},
                           {"name": "eyres:platform", "value": platform.platform()}]},
            "components": components}
@@ -80,7 +85,8 @@ def build(requirements: Path) -> tuple[dict, dict]:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--requirements", default="requirements.txt")
-    parser.add_argument("--output-dir", default="reports/dependencies")
+    from app_core.config import get_config
+    parser.add_argument("--output-dir", default=str(get_config().data_dir / "reports" / "dependencies"))
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
     requirements, output = Path(args.requirements).resolve(), Path(args.output_dir).resolve()

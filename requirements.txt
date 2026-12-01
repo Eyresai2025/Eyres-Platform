@@ -64,4 +64,7 @@ urllib3==2.7.0
 Werkzeug==3.1.8
 
 # Supported Qt6 desktop runtime (legacy Qt5 modules are retained separately).
-PyQt6>=6.6,<7
+# Candidate pins from the recorded Windows SBOM; verify on the release host.
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.2
+PyQt6-sip==13.12.0

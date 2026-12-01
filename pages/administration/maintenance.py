@@ -1515,7 +1515,7 @@ class SystemMaintenancePage(QtWidgets.QWidget):
 
         bom, report = build_sbom(requirements)
 
-        output = project_root / "reports" / "dependencies"
+        output = get_config().data_dir / "reports" / "dependencies"
         output.mkdir(parents=True, exist_ok=True)
 
         (output / "sbom.cdx.json").write_text(

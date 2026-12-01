@@ -1,0 +1,2 @@
+# Install in the validation environment; not required on an inspection-only PC.
+pytest==9.2.0
