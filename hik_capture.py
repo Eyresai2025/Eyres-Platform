@@ -247,7 +247,8 @@ def _grab_loop(cam: MvCamera, out_dir: str, frames: int, mirror: bool, # type: i
                 continue
             ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
             path = os.path.join(out_dir, f"cam_{ts}_{n+1:03d}.jpg")
-            cv2.imwrite(path, img, params)
+            if not cv2.imwrite(path, img, params):
+                raise RuntimeError(f"Failed to save captured frame: {path}")
             if progress_cb:
                 try: progress_cb(n, path)
                 except Exception: pass
@@ -266,6 +267,7 @@ def capture_multi(
     exposure_us: Optional[float] = None,
     gain_db: Optional[float] = None,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,  # (cam_idx, frame_idx, path)
+    expected_serials: Optional[dict[int, str]] = None,
 ):
     """
     Capture from multiple cameras (sequentially, safe) and save into:
@@ -275,6 +277,7 @@ def capture_multi(
     """
     os.makedirs(base_out, exist_ok=True)
     devs = list_devices()
+    indices = list(indices)
     idx_set = set(indices)
     by_index = {d.index: d for d in devs if d.index in idx_set}
     for idx in indices:
@@ -283,6 +286,11 @@ def capture_multi(
 
     for idx in indices:
         d = by_index[idx]
+        if expected_serials is not None:
+            from services.hardware.reliability import require_serial
+            require_serial(d.serial, expected_serials.get(idx))
+            if sum(other.serial == d.serial for other in devs) != 1:
+                raise RuntimeError("Duplicate camera serial in discovery")
         cam = _open_camera(d.pinfo)
         try:
             _gige_set_optimal_packet_size(cam)
@@ -306,6 +314,7 @@ def grab_live_frame(
     exposure_us: Optional[float] = None,
     gain_db: Optional[float] = None,
     mirror: bool = False,
+    expected_serial: Optional[str] = None,
 ) -> Optional[np.ndarray]:
     """
     Fast UI preview grab:
@@ -323,6 +332,11 @@ def grab_live_frame(
             return None
 
         d = devs[index]
+        if expected_serial is not None:
+            from services.hardware.reliability import require_serial
+            require_serial(d.serial, expected_serial)
+            if sum(other.serial == d.serial for other in devs) != 1:
+                raise RuntimeError("Duplicate camera serial in discovery")
         cam = _open_camera(d.pinfo)
 
         try:
@@ -429,7 +443,7 @@ def _set_float_clamped(cam: MvCamera, name: str, value: float, where: str = "") 
         raise RuntimeError(f"{where} SetFloat({name}={v}) failed: 0x{code:X}")
     return v
 
-def read_gain_exposure_limits(index: int) -> dict:
+def read_gain_exposure_limits(index: int, expected_serial: Optional[str] = None) -> dict:
     """
     Returns: {"ExposureTime": (min,max,cur), "Gain": (min,max,cur)} for a camera index.
     """
@@ -437,6 +451,11 @@ def read_gain_exposure_limits(index: int) -> dict:
     try:
         devs = list_devices()
         d = devs[index]
+        if expected_serial is not None:
+            from services.hardware.reliability import require_serial
+            require_serial(d.serial, expected_serial)
+            if sum(other.serial == d.serial for other in devs) != 1:
+                raise RuntimeError("Duplicate camera serial in discovery")
         cam = _open_camera(d.pinfo)
 
         out = {}

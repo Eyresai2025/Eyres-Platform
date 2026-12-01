@@ -64,12 +64,12 @@ class BaslerPylonAdapter(CameraAdapter):
     def _open(self, device: CameraDevice):
         pylon = self._pylon()
         factory = pylon.TlFactory.GetInstance()
-        for info in factory.EnumerateDevices():
-            if str(info.GetSerialNumber()) == str(device.serial):
-                camera = pylon.InstantCamera(factory.CreateDevice(info))
-                camera.Open()
-                return pylon, camera
-        raise CameraAdapterError(f"Basler camera {device.serial} was not found.")
+        matches = [info for info in factory.EnumerateDevices() if device.serial and str(info.GetSerialNumber()) == str(device.serial)]
+        if len(matches) != 1:
+            raise CameraAdapterError(f"Basler camera {device.serial} missing or ambiguous.")
+        camera = pylon.InstantCamera(factory.CreateDevice(matches[0]))
+        camera.Open()
+        return pylon, camera
 
     @staticmethod
     def _get(camera, name, default=None):

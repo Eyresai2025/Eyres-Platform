@@ -33,6 +33,7 @@ from datetime import datetime
 from uuid import uuid4
 from app_core.config import get_config
 from services.inspection.outbox import InspectionOutbox, scoped_outbox_path
+from services.hardware.reliability import bind_cameras, HardwareFault
 from pathlib import Path
 from typing import List
 
@@ -784,6 +785,7 @@ class CaptureWorker(QtCore.QObject):
         mirror=False,
         exposure_map: dict[int, float] | None = None,
         gain_map: dict[int, float] | None = None,
+        expected_serials: dict[int, str] | None = None,
     ):
         super().__init__()
         self.cam_indices = list(cam_indices)
@@ -792,6 +794,9 @@ class CaptureWorker(QtCore.QObject):
         self.mirror = bool(mirror)
         self.exposure_map = exposure_map or {}
         self.gain_map = gain_map or {}
+        self.expected_serials = dict(expected_serials or {})
+        self.last_progress = time.monotonic()
+        self.fault_message = None
         self._running = True
         self._cycle = 0
         # Bound Qt queued frame notifications as well as the UI pending deque.
@@ -815,8 +820,10 @@ class CaptureWorker(QtCore.QObject):
                     return
                 if not self._notification_slots.acquire(blocking=False):
                     self._running = False
-                    self.error.emit("Capture notifications exceeded the inspection backlog limit; uninspected frames remain on disk")
+                    self.fault_message = "Capture notifications exceeded the inspection backlog limit; uninspected frames remain on disk"
+                    self.error.emit(self.fault_message)
                     return
+                self.last_progress = time.monotonic()
                 self._delivered_frames += 1
                 self.frameCaptured.emit(int(cam_idx), int(frame_i), str(path))
 
@@ -833,6 +840,7 @@ class CaptureWorker(QtCore.QObject):
                 for cam_idx in self.cam_indices:
                     if not self._running:
                         break
+                    before = self._delivered_frames
                     hik.capture_multi(
                         indices=[cam_idx],
                         frames=self.frames,
@@ -841,9 +849,13 @@ class CaptureWorker(QtCore.QObject):
                         exposure_us=exp_for(cam_idx),
                         gain_db=gain_for(cam_idx),
                         progress_cb=callback,
+                        expected_serials=self.expected_serials,
                     )
-                self._cycle += 1
-                self.cycleTick.emit(self._cycle)
+                    if self._running and self._delivered_frames - before != self.frames:
+                        raise HardwareFault(f"Camera {cam_idx} delivered an incomplete capture")
+                if self._running:
+                    self._cycle += 1
+                    self.cycleTick.emit(self._cycle)
                 self.finished.emit()
                 return
 
@@ -861,15 +873,19 @@ class CaptureWorker(QtCore.QObject):
                         exposure_us=exp_for(cam_idx),
                         gain_db=gain_for(cam_idx),
                         progress_cb=callback,
+                        expected_serials=self.expected_serials,
                     )
-                    if self._running and before == self._delivered_frames:
+                    if self._running and self._delivered_frames - before != 1:
                         raise RuntimeError(f"Camera {cam_idx} did not deliver an inspection frame")
-                self.cycleTick.emit(self._cycle)
+                if self._running:
+                    self.cycleTick.emit(self._cycle)
 
             self.finished.emit()
 
         except Exception as exc:
-            self.error.emit(str(exc))
+            self._running = False
+            self.fault_message = str(exc)
+            self.error.emit(self.fault_message)
             self.finished.emit()
 
 
@@ -914,6 +930,9 @@ class LivePageQt6(QWidget):
         self._capture_running = False
         self._cap_thread = None
         self._cap_worker = None
+        self._bound_serials = ()
+        self._bound_indices = ()
+        self._hardware_faulted = False
         self._scan_thread = None
 
         self.cards: list[CameraCard] = []
@@ -1838,6 +1857,9 @@ class LivePageQt6(QWidget):
 
         self._stop_capture(clear_pending=True, quiet=True)
         self._session_cfg.update(dialog.values())
+        # Explicit reconfiguration is required to replace the bound camera set.
+        self._bound_serials = ()
+        self._bound_indices = ()
         self._infer_cfg.update({
             "backend": self._session_cfg["backend"],
             "weights": self._session_cfg["weights"],
@@ -1912,6 +1934,9 @@ class LivePageQt6(QWidget):
     def _start_live(self):
         if self._closing or not self._storage_can_start():
             return
+        if not self._capture_running and self._cap_thread is not None and self._cap_thread.isRunning():
+            self.toast_requested.emit("Camera still stopping", "Wait for the previous camera worker before starting.")
+            return
         if not self._session_cfg.get("backend") or not self._session_cfg.get("weights"):
             if not self._configure_session():
                 return
@@ -1920,11 +1945,11 @@ class LivePageQt6(QWidget):
             hik = _load_hik_capture()
             devices = list(hik.list_devices() or [])
         except Exception as exc:
-            QMessageBox.critical(self, "Camera Error", f"Failed to list Hikrobot devices:\n{exc}")
+            self._hardware_fault(f"Failed to list Hikrobot devices: {exc}")
             return
 
         self._detected_devices = devices
-        if not devices:
+        if not devices and not self._hardware_faulted and not self._bound_serials and not os.getenv("EYRES_LIVE_CAMERA_SERIALS"):
             answer = QMessageBox.question(
                 self,
                 "No Cameras Detected",
@@ -1936,12 +1961,24 @@ class LivePageQt6(QWidget):
                 self._start_folder_mode()
             return
 
-        count = min(int(self._session_cfg.get("num_cams") or 1), len(devices))
-        cam_indices = [int(device.index) for device in devices[:count]]
+        count = int(self._session_cfg.get("num_cams") or 1)
+        configured = tuple(s.strip() for s in os.getenv("EYRES_LIVE_CAMERA_SERIALS", "").split(",") if s.strip())
+        try:
+            selected = bind_cameras(devices, count, configured or self._bound_serials)
+        except HardwareFault as exc:
+            self._hardware_fault(str(exc))
+            return
+        cam_indices = [int(device.index) for device in selected]
+        if self._bound_indices and tuple(cam_indices) != self._bound_indices and self._mvs_overrides:
+            self._hardware_fault("Camera enumeration changed with index-based overrides; verify camera settings and reconfigure explicitly")
+            return
+        self._bound_serials = tuple(d.serial for d in selected)
+        self._bound_indices = tuple(cam_indices)
 
         self._stop_capture(clear_pending=True, quiet=True)
         self.context_mode.setText("Live Camera")
         self._prepare_run_dirs()
+        self._hardware_faulted = False
         self._make_capture_bridge(cam_indices, frames=0)
         self._set_live_running(True)
 
@@ -1980,6 +2017,7 @@ class LivePageQt6(QWidget):
             mirror=False,
             exposure_map=exp_map,
             gain_map=gain_map,
+            expected_serials={i: s for i, s in zip(cam_indices, self._bound_serials)},
         )
         self._cap_worker.moveToThread(self._cap_thread)
 
@@ -2077,6 +2115,9 @@ class LivePageQt6(QWidget):
         sender.release_notification()
         if self._closing or not self._capture_running:
             return
+        if getattr(sender, "fault_message", None) is not None:
+            self._hardware_fault(sender.fault_message)
+            return
         if not img_path or not Path(img_path).is_file():
             self._on_capture_error("Captured image is missing")
             return
@@ -2088,20 +2129,36 @@ class LivePageQt6(QWidget):
         self._kick_next_inference()
 
     def _on_capture_error(self, message: str):
-        if self.sender() is not self._cap_worker:
+        if self.sender() is not self._cap_worker or self._hardware_faulted:
             return
-        self._inspection_fault(f"Capture error: {message}")
+        self._hardware_fault(f"Capture error: {message}")
+
+    def _hardware_fault(self, message):
+        self._hardware_faulted = True
+        try:
+            self._inspection_fault(message)
+        except RuntimeError as exc:
+            # A blocked SDK worker must remain owned until it actually exits.
+            self.toast_requested.emit("Hardware stop pending", str(exc))
+        self._set_live_running(False)
+        self.health_capture.setText("FAULT · manual restart required")
 
     def _on_capture_finished(self):
         if self.sender() is not self._cap_worker:
             return
+        if self._capture_running and self._cap_worker.frames == 0:
+            self._hardware_fault("Capture worker exited unexpectedly")
+            return
         self._capture_running = False
         self._set_live_running(False)
-        self._kick_next_inference()
+        if not self._hardware_faulted:
+            self._kick_next_inference()
+        else:
+            self.health_capture.setText("FAULT · manual restart required")
 
     @QtCore.pyqtSlot(int)
     def _on_cycle_tick(self, number: int):
-        if self.sender() is not self._cap_worker:
+        if self.sender() is not self._cap_worker or not self._capture_running:
             return
         self.cycle_count = int(number)
         self.cycle_value.setText(str(number))
@@ -2234,6 +2291,10 @@ class LivePageQt6(QWidget):
         if generation != self._generation:
             self._kick_next_inference()
             return
+        worker = getattr(self, "_cap_worker", None)
+        if worker is not None and worker.fault_message is not None:
+            self._hardware_fault(worker.fault_message)
+            return
         if type(is_ng) is not bool or score_text.startswith("ERROR:"):
             self._inspection_fault(score_text)
             return
@@ -2352,6 +2413,12 @@ class LivePageQt6(QWidget):
         if error is not None:
             self._storage_failed(error)
             return
+        worker = getattr(self, "_cap_worker", None)
+        if worker is not None and worker.fault_message is not None and generation == self._generation:
+            self._storage_ready = False
+            self._hardware_fault(worker.fault_message)
+            self._maybe_recover_storage()
+            return
         if generation != self._generation:
             # Old session's durable record is valid, but never paint it in a
             # new session. Reconcile persisted totals before another start.
@@ -2413,6 +2480,9 @@ class LivePageQt6(QWidget):
     def _start_folder_mode(self):
         if self._closing or not self._storage_can_start():
             return
+        if not self._capture_running and self._cap_thread is not None and self._cap_thread.isRunning():
+            self.toast_requested.emit("Camera still stopping", "Wait for the previous camera worker before starting.")
+            return
         if not self._session_cfg.get("backend") or not self._session_cfg.get("weights"):
             if not self._configure_session():
                 return
@@ -2435,6 +2505,7 @@ class LivePageQt6(QWidget):
             return
 
         self._stop_capture(clear_pending=True, quiet=True)
+        self._hardware_faulted = False
         self.context_mode.setText("Folder Mode")
         self._infer_cfg.update({
             "backend": self._session_cfg["backend"],
@@ -2513,7 +2584,7 @@ class LivePageQt6(QWidget):
         self.current_result.update()
 
     def _update_health(self):
-        self.health_capture.setText("Running" if self._capture_running else "Idle")
+        self.health_capture.setText("FAULT · manual restart required" if self._hardware_faulted else ("Running" if self._capture_running else "Idle"))
         self.health_connected.setText(f"{len(self._detected_devices)} connected")
         self.health_device.setText(self._device_text())
 
@@ -2542,6 +2613,8 @@ class LivePageQt6(QWidget):
         self.toast_requested.emit("Counts reset", "Displayed inspection counts and images were cleared.")
 
     def _tick(self):
+        if self._capture_running and self._cap_worker is not None and time.monotonic() - self._cap_worker.last_progress > 15.0:
+            self._hardware_fault("Camera frame watchdog expired (15 seconds)")
         self._maybe_recover_storage()
         elapsed = int(time.time() - self.start_time)
         hh = elapsed // 3600
@@ -2711,8 +2784,10 @@ class LivePageQt6(QWidget):
 
         try:
             hik = _load_hik_capture()
+            expected = next((d.serial for d in self._detected_devices if int(d.index) == cam_idx), "")
             frame = hik.grab_live_frame(
                 index=cam_idx,
+                expected_serial=expected,
                 exposure_us=exposure,
                 gain_db=gain,
                 mirror=False,
@@ -2814,6 +2889,7 @@ class LivePageQt6(QWidget):
                 exposure_us=exposure,
                 gain_db=gain,
                 progress_cb=callback,
+                expected_serials={cam_index: next((d.serial for d in self._detected_devices if int(d.index) == cam_index), "")},
             )
 
             if not saved["path"]:

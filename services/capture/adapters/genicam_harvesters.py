@@ -89,7 +89,7 @@ class HarvesterGenicamAdapter(CameraAdapter):
                     CameraDevice(
                         adapter_key=self.key,
                         backend_id=str(index),
-                        serial=self._info_attr(info, "serial_number", default=str(index)),
+                        serial=self._info_attr(info, "serial_number", default=""),
                         model=self._info_attr(info, "model", "model_name", default="GenICam Camera"),
                         vendor=self._info_attr(info, "vendor", "vendor_name", default=self.vendor),
                         transport=self._info_attr(info, "tl_type", "transport_layer_type", default="GenTL"),
@@ -107,7 +107,13 @@ class HarvesterGenicamAdapter(CameraAdapter):
     def _open(self, device: CameraDevice):
         h = self._new_harvester()
         try:
-            ia = h.create(index=int(device.backend_id))
+            from services.hardware.reliability import require_serial
+            index = int(device.backend_id)
+            serials = [self._info_attr(info, "serial_number", default="") for info in h.device_info_list]
+            require_serial(serials[index], device.serial)
+            if serials.count(device.serial) != 1:
+                raise CameraAdapterError("Duplicate GenICam serial")
+            ia = h.create(index=index)
             return h, ia
         except Exception:
             try:

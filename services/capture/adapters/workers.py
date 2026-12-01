@@ -154,6 +154,8 @@ class CaptureSessionWorker(QtCore.QThread):
                     progress=local_progress,
                     should_stop=self._stop_event.is_set,
                 )
+                if not self._stop_event.is_set() and (len(paths) != self.images_per_camera or len(set(paths)) != len(paths) or any(not Path(path).is_file() for path in paths)):
+                    raise RuntimeError(f"Camera {device.serial} returned an incomplete capture")
                 all_paths.extend(paths)
                 completed_before += self.images_per_camera
                 self.status.emit(

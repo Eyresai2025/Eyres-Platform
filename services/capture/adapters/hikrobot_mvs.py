@@ -52,7 +52,7 @@ class HikrobotMvsAdapter(CameraAdapter):
                 CameraDevice(
                     adapter_key=self.key,
                     backend_id=str(idx),
-                    serial=str(serial or idx),
+                    serial=str(serial or ""),
                     model=str(model or "Hikrobot Camera"),
                     vendor=self.vendor,
                     transport=str(transport),
@@ -67,7 +67,7 @@ class HikrobotMvsAdapter(CameraAdapter):
             return CameraSettings(exposure_us=1700, gain_db=0, width=1280, height=720)
         hkc = self._hkc()
         index = int(device.extra.get("index", device.backend_id))
-        limits = hkc.read_gain_exposure_limits(index) or {}
+        limits = hkc.read_gain_exposure_limits(index, expected_serial=device.serial) or {}
         exp = limits.get("ExposureTime")
         gain = limits.get("Gain")
         return CameraSettings(
@@ -85,6 +85,10 @@ class HikrobotMvsAdapter(CameraAdapter):
         target = next((d for d in devs if int(d.index) == index), None)
         if target is None:
             raise CameraAdapterError(f"Hikrobot camera index {index} was not found.")
+        from services.hardware.reliability import require_serial
+        require_serial(target.serial, device.serial)
+        if sum(d.serial == target.serial for d in devs) != 1:
+            raise CameraAdapterError("Duplicate camera serial")
         cam = hkc._open_camera(target.pinfo)
         try:
             try:
@@ -122,6 +126,7 @@ class HikrobotMvsAdapter(CameraAdapter):
             exposure_us=settings.exposure_us,
             gain_db=settings.gain_db,
             mirror=False,
+            expected_serial=device.serial,
         )
 
     def capture(

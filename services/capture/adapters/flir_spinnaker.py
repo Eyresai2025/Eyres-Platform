@@ -65,7 +65,7 @@ class FlirSpinnakerAdapter(CameraAdapter):
                     CameraDevice(
                         adapter_key=self.key,
                         backend_id=str(i),
-                        serial=self._string(PySpin, tl, "DeviceSerialNumber", str(i)),
+                        serial=self._string(PySpin, tl, "DeviceSerialNumber", ""),
                         model=self._string(PySpin, tl, "DeviceModelName", "FLIR Camera"),
                         vendor=self.vendor,
                         transport=self._string(PySpin, tl, "DeviceType", "GigE/USB3"),
@@ -86,9 +86,10 @@ class FlirSpinnakerAdapter(CameraAdapter):
             for i in range(cam_list.GetSize()):
                 cam = cam_list.GetByIndex(i)
                 serial = self._string(PySpin, cam.GetTLDeviceNodeMap(), "DeviceSerialNumber", "")
-                if serial == str(device.serial):
+                if device.serial and serial == str(device.serial):
+                    if found is not None:
+                        raise CameraAdapterError("Duplicate FLIR serial")
                     found = cam
-                    break
             if found is None:
                 raise CameraAdapterError(f"FLIR camera {device.serial} was not found.")
             found.Init()

@@ -769,6 +769,10 @@ class DemoLiveCameraWorker(QtCore.QThread):
                     f"Available: {[d.index for d in devices]}"
                 )
 
+            from services.hardware.reliability import require_serial
+            require_serial(target.serial, self.device.serial)
+            if sum(d.serial == target.serial for d in devices) != 1:
+                raise RuntimeError("Duplicate Hikrobot serial")
             cam = hkc._open_camera(target.pinfo)
             try:
                 hkc._gige_set_optimal_packet_size(cam)
@@ -786,7 +790,10 @@ class DemoLiveCameraWorker(QtCore.QThread):
             hkc._sdk_ok(cam.MV_CC_StartGrabbing(), "StartGrabbing")
             self.connected.emit(f"{target.name} • {target.serial}")
 
+            last_frame = time.monotonic()
             while not self._stop_event.is_set() and not self.isInterruptionRequested():
+                if time.monotonic() - last_frame > 5:
+                    raise RuntimeError("Live camera frame watchdog expired (5 seconds)")
                 ret = cam.MV_CC_GetOneFrameTimeout(buf, ctypes.sizeof(buf), info, 250)
                 if ret != hkc.MV_OK:
                     continue
@@ -799,6 +806,7 @@ class DemoLiveCameraWorker(QtCore.QThread):
                     frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
                 else:
                     continue
+                last_frame = time.monotonic()
                 self.frame_ready.emit(frame)
 
         except Exception as exc:
@@ -2205,7 +2213,10 @@ class DemoInspectionPageQt6(QWidget):
         self._update_action_state()
 
     def _live_camera_failed(self, message: str):
+        import logging
+        logging.getLogger(__name__).error("Demo camera fault: %s", message)
         self.live_connected = False
+        self._stop_live_inspection(wait=False)
         self.live_last_frame = None
         self.input_preview.clear_image("Live camera unavailable")
         self.live_placeholder.setText(f"Camera error: {message}")

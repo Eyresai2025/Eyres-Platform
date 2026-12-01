@@ -890,6 +890,7 @@ class PLCPageQt6(QWidget):
         self.plc_worker.data_received.connect(self.on_data_received)
         self.plc_worker.status_signal.connect(self.on_status_update)
         self.plc_worker.error_signal.connect(self.on_error)
+        self.plc_worker.hardware_fault.connect(self.on_hardware_fault)
         self.plc_worker.tags_retrieved.connect(self.on_tags_retrieved)
 
     def _start_job(self, target, args=()):
@@ -915,7 +916,7 @@ class PLCPageQt6(QWidget):
         self.log_message(f"Connecting to PLC at {ip}...")
 
         def job():
-            success = self.plc_worker.connect_plc(ip, slot)
+            success = self.plc_worker.reconnect_plc(ip, slot) if self.plc_worker._faulted else self.plc_worker.connect_plc(ip, slot)
             simulation = bool(self.plc_worker.simulation)
             self.connection_finished.emit(success, simulation, ip)
 
@@ -1144,11 +1145,14 @@ class PLCPageQt6(QWidget):
             return
 
         self.records_count = 0
-        self.plc_worker.start_reading(
+        started = self.plc_worker.start_reading(
             self.read_tags,
             self.interval_spin.value(),
             self.batch_spin.value(),
         )
+        if not started:
+            self.data_storage.close()
+            return
 
         self.is_reading = True
         self.read_metric.setText("Reading")
@@ -1280,6 +1284,19 @@ class PLCPageQt6(QWidget):
         self.log_message(f"INFO: {message}")
         if "Retrieved" in message:
             self.health_subtitle.setText(message)
+
+    @QtCore.pyqtSlot(str)
+    def on_hardware_fault(self, message):
+        if self._closing:
+            return
+        self.stop_reading(quiet=True)
+        self.is_connected = False
+        self.connection_card.value.setText("Disconnected · Fault")
+        self.health_title.setText("PLC fault")
+        self.health_subtitle.setText("Reconnect, then manually start reading.")
+        self.mode_metric.setText("—")
+        self._sync_controls()
+        self.on_error(message)
 
     @QtCore.pyqtSlot(str)
     def on_error(self, message):

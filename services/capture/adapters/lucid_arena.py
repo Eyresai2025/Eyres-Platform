@@ -112,7 +112,7 @@ class LucidArenaAdapter(CameraAdapter):
                     CameraDevice(
                         adapter_key=self.key,
                         backend_id=str(index),
-                        serial=str(self._read(dev.nodemap, "DeviceSerialNumber", index)),
+                        serial=str(self._read(dev.nodemap, "DeviceSerialNumber", "")),
                         model=str(self._read(dev.nodemap, "DeviceModelName", "Lucid Camera")),
                         vendor=self.vendor,
                         transport="GigE Vision",
@@ -126,15 +126,11 @@ class LucidArenaAdapter(CameraAdapter):
     def _with_device(self, device: CameraDevice):
         system, buffer_factory = self._sdk()
         devices = system.create_device()
-        found = None
-        for dev in devices:
-            serial = str(self._read(dev.nodemap, "DeviceSerialNumber", ""))
-            if serial == str(device.serial):
-                found = dev
-                break
-        if found is None:
+        matches = [dev for dev in devices if device.serial and str(self._read(dev.nodemap, "DeviceSerialNumber", "")) == str(device.serial)]
+        if len(matches) != 1:
             self._destroy(system)
-            raise CameraAdapterError(f"Lucid camera {device.serial} was not found.")
+            raise CameraAdapterError(f"Lucid camera {device.serial} missing or ambiguous.")
+        found = matches[0]
         return system, buffer_factory, found
 
     def read_settings(self, device: CameraDevice) -> CameraSettings:
