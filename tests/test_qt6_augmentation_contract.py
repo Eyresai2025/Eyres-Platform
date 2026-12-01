@@ -52,4 +52,5 @@ def test_rail_uses_icons_not_step_numbers():
 def test_shell_registers_augmentation_page():
     shell = (ROOT / "ui" / "qt6" / "shell.py").read_text(encoding="utf-8")
     assert "AugmentationPageQt6" in shell
-    assert '_add_page("augmentation"' in shell
+    from qt6_contract_helpers import assert_page_registered
+    assert_page_registered("augmentation", "pages.augmentation.page_qt6", "AugmentationPageQt6", "augmentation_page", "augmentation")

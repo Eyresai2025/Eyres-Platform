@@ -64,7 +64,8 @@ def test_storage_cleanup_is_non_destructive():
 def test_shell_registers_real_maintenance_page():
     source = SHELL.read_text(encoding="utf-8")
     assert "SystemMaintenancePageQt6" in source
-    assert '_add_page("maintenance"' in source
+    from qt6_contract_helpers import assert_page_registered
+    assert_page_registered("maintenance", "pages.maintenance.page_qt6", "SystemMaintenancePageQt6", "maintenance_page", "system_maintenance")
     assert '"MAINTENANCE READY"' in source
 
 

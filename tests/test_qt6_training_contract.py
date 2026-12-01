@@ -54,7 +54,8 @@ def test_controlled_dropdown_is_used():
 def test_shell_registers_real_training_page():
     shell = (ROOT / "ui" / "qt6" / "shell.py").read_text(encoding="utf-8")
     assert "TrainingPageQt6" in shell
-    assert '_add_page("training"' in shell
+    from qt6_contract_helpers import assert_page_registered
+    assert_page_registered("training", "pages.training.page_qt6", "TrainingPageQt6", "training_page", "training")
     assert '"TRAINING READY"' in shell
 
 

@@ -14,7 +14,10 @@ class CaptureArchitectureTests(unittest.TestCase):
 
     def test_launcher_uses_capture_package(self):
         source = (ROOT / "Main_GUI.py").read_text(encoding="utf-8")
-        self.assertIn("from pages.capture import CameraWidget", source)
+        from qt6_contract_helpers import assert_page_registered
+        self.assertIn("from ui.qt6.shell import MainShellWindow", source)
+        self.assertNotIn("from pages.capture import CameraWidget", source)
+        assert_page_registered("capture", "pages.capture.page_qt6", "CapturePageQt6", "capture_page", "capture")
 
     def test_root_camera_module_is_compatibility_only(self):
         source = (ROOT / "camera_app.py").read_text(encoding="utf-8")

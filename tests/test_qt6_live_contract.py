@@ -80,6 +80,7 @@ def test_controlled_dropdown_and_icons_exist():
 def test_shell_registers_live_page():
     shell = (ROOT / "ui" / "qt6" / "shell.py").read_text(encoding="utf-8")
     assert "LivePageQt6" in shell
-    assert '_add_page("live"' in shell
+    from qt6_contract_helpers import assert_page_registered
+    assert_page_registered("live", "pages.live.page_qt6", "LivePageQt6", "live_page", "live")
     assert '"LIVE READY"' in shell
     assert '"Live Inspection" if key == "live"' in shell

@@ -1,35 +1,51 @@
-"""Static integration contract for the EYRES Lifelong Inspection Demo."""
+"""Native Demo Inspection lifecycle and profile calibration contracts."""
 from pathlib import Path
 import ast
+import runpy
+from types import SimpleNamespace
+from unittest.mock import Mock
+from qt6_contract_helpers import assert_page_registered, extract_method
 
 ROOT = Path(__file__).resolve().parents[1]
+PAGE = ROOT / "pages/demo/page_qt6.py"
 
 
 def test_demo_page_source_parses():
-    source = (ROOT / "pages" / "demo" / "page_qt6.py").read_text(encoding="utf-8")
-    ast.parse(source)
+    ast.parse(PAGE.read_text(encoding="utf-8"))
 
 
 def test_shell_registers_demo_page():
-    source = (ROOT / "ui" / "qt6" / "shell.py").read_text(encoding="utf-8")
-    assert 'PageSpec("demo", "Lifelong Inspection Demo"' in source
-    assert 'self.demo_page = LifelongDemoPageQt6' in source
-    assert 'self._add_page("demo", self.demo_page)' in source
-    assert 'self.demo_page.shutdown()' in source
+    assert_page_registered("demo", "pages.demo.page_qt6", "DemoInspectionPageQt6", "demo_page", "live")
+    shell = (ROOT / "ui/qt6/shell.py").read_text(encoding="utf-8")
+    assert "self.demo_page.deactivate()" in shell
+    shutdown = extract_method("ui/qt6/shell.py", "MainShellWindow", "_shutdown_pages",
+                              QtCore=SimpleNamespace(QThread=object))
+    demo = Mock()
+    instance = SimpleNamespace(demo_page=demo, findChildren=Mock(return_value=[]))
+    assert shutdown(instance) == []
+    demo.shutdown.assert_called_once_with()
 
 
 def test_demo_keeps_lifelong_modes_and_constants():
-    source = (ROOT / "pages" / "demo" / "page_qt6.py").read_text(encoding="utf-8")
-    for text in (
-        '"defect"', '"measurement"', '"both"',
-        'MM_C2_DIA = 0.14', 'MM_C1_C2 = 0.13', 'MM_C1_C5 = 0.12',
-        'MM_C2_C5 = 0.11', 'MM_WORST = 0.11', 'MM_SIDE = 0.068',
-        'LL_MM.pt', 'LL_defect.pt',
-    ):
-        assert text in source
+    source = PAGE.read_text(encoding="utf-8")
+    profile = runpy.run_path(str(ROOT / "pages/demo/demo_profiles.py"))["DEMO_PROFILES"]["lifelong"]
+    for mode in ('"defect"', '"measurement"', '"both"'):
+        assert mode in source
+    expected = {"c2_diameter": 0.14, "c1_c2": 0.13, "c1_c5": 0.12,
+                "c2_c5": 0.11, "worst": 0.11, "side": 0.068}
+    assert profile["calibration"] == expected
+    assert profile["measurement_confidence"] == 0.25
+    assert profile["defect_confidence"] == 0.10
+    assert Path(profile["measurement_model"]).name == "LL_MM.pt"
+    assert Path(profile["defect_model"]).name == "LL_defect.pt"
 
 
-def test_demo_video_is_bundled():
-    path = ROOT / "pages" / "demo" / "assets" / "lifelong_vid.mp4"
-    assert path.is_file()
-    assert path.stat().st_size > 1_000_000
+def test_demo_live_camera_requires_live_source_and_selection():
+    # Replaces the retired video asset check; verify current camera entry guard.
+    start = extract_method("pages/demo/page_qt6.py", "DemoInspectionPageQt6", "_start_live_camera")
+    for mode, camera in (("demo", object()), ("upload", object()), ("live", None)):
+        page = SimpleNamespace(source_mode=mode, selected_camera=camera, live_worker=Mock())
+        worker = page.live_worker
+        start(page)
+        assert page.live_worker is worker
+        assert worker.mock_calls == []

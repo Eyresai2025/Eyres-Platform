@@ -65,7 +65,8 @@ def test_large_predefined_tag_list_retained():
 def test_shell_registers_real_plc_page():
     source = (ROOT / "ui" / "qt6" / "shell.py").read_text(encoding="utf-8")
     assert "PLCPageQt6" in source
-    assert '_add_page("plc"' in source
+    from qt6_contract_helpers import assert_page_registered
+    assert_page_registered("plc", "pages.plc.page_qt6", "PLCPageQt6", "plc_page", "plc")
     assert '"PLC READY"' in source
 
 

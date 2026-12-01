@@ -64,7 +64,8 @@ def test_user_icons_are_padded_for_hover():
 def test_shell_registers_real_users_page():
     source = SHELL.read_text(encoding="utf-8")
     assert "UserManagementPageQt6" in source
-    assert '_add_page("users"' in source
+    from qt6_contract_helpers import assert_page_registered
+    assert_page_registered("users", "pages.users.page_qt6", "UserManagementPageQt6", "users_page", "user_management")
     assert '"ACCESS CONTROL READY"' in source
 
 

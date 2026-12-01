@@ -26,8 +26,11 @@ class UIArchitectureTests(unittest.TestCase):
 
     def test_standard_launcher_uses_page_packages(self):
         source = (self.root / "Main_GUI.py").read_text(encoding="utf-8")
-        self.assertIn("from pages.auth import LoginWindow", source)
-        self.assertIn("from pages.dashboard import DashboardPage", source)
+        from qt6_contract_helpers import assert_page_registered
+        self.assertIn("from pages.auth.login_qt6 import LoginWindow", source)
+        self.assertIn("from ui.qt6.shell import MainShellWindow", source)
+        self.assertIn("Database().validate_session(user)", source)
+        assert_page_registered("dashboard", "pages.dashboard.page_qt6", "DashboardPageQt6", "dashboard", "dashboard")
 
 
 if __name__ == "__main__":

@@ -111,9 +111,15 @@ class AugmentationUiContractTests(unittest.TestCase):
         self.assertIn("def _force_local_augmentation_theme(self):", self.source)
         self.assertIn("QEvent.ParentChange", self.source)
         self.assertIn("QEvent.Show", self.source)
-        self.assertIn("_force_local_augmentation_theme", self.main_gui)
-        self.assertIn("elif index == 5:", self.main_gui)
-        self.assertNotIn("if index in (4, 5, 7):", self.main_gui)
+        # Legacy widget still isolates its theme; the native Qt6 page owns its own stylesheet.
+        native = (ROOT / "pages/augmentation/page_qt6.py").read_text(encoding="utf-8")
+        shell = (ROOT / "ui/qt6/shell.py").read_text(encoding="utf-8")
+        self.assertIn('self.setObjectName("AugmentationPageQt6")', native)
+        self.assertIn("self._apply_style()", native)
+        self.assertIn("QWidget#AugmentationPageQt6", native)
+        self.assertIn("self.setStyleSheet(", native)
+        self.assertIn("self.augmentation_page.refresh_context()", shell)
+        self.assertNotIn("_force_local_augmentation_theme", self.main_gui)
 
     def test_approved_light_theme_contract(self):
         for token in ("#F6F9FD", "#255CED", "#DBE3F0", "#07101E"):

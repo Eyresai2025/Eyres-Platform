@@ -23,9 +23,28 @@ def test_buttons_have_safe_width_contract():
 
 def test_primary_button_uses_white_text_and_icon():
     s = source()
-    assert 'is_primary = self.objectName() == "StartLiveButton"' in s
-    assert 'text_color = "#FFFFFF"' in s
-    assert '_tinted_pixmap(self._icon_normal, "#FFFFFF")' in s
+    import re
+    from qt6_contract_helpers import extract_method
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    # Verify both normal and hover/pressed stylesheet colors.
+    for suffix in ("", ":hover", ":pressed"):
+        rules = re.findall(r"(?:^|[}\n])\s*QPushButton#StartLiveButton" + suffix + r"\s*\{([^}]+)\}", s)
+        assert rules and "color:#FFFFFF" in rules[-1]
+    # Check actual icon-refresh logic selects white for the primary button.
+    for active in (False, True):
+        pix = Mock()
+        normal, selected = Mock(), Mock()
+        normal.pixmap.return_value = selected.pixmap.return_value = pix
+        qt = SimpleNamespace(GlobalColor=SimpleNamespace(transparent=0))
+        gui = Mock()
+        refresh = extract_method("pages/live/page_qt6.py", "TiltActionButton", "_refresh_icon",
+                                 QtGui=gui, QtCore=Mock(), Qt=qt)
+        button = SimpleNamespace(isChecked=Mock(return_value=active), _hovered=False,
+                                 _icon_active=selected, _icon_normal=normal, _motion=0,
+                                 objectName=Mock(return_value="StartLiveButton"), _tint=Mock(), setIcon=Mock())
+        refresh(button)
+        button._tint.assert_called_once_with(pix, "#FFFFFF")
 
 
 def test_configuration_builds_camera_slots_immediately():

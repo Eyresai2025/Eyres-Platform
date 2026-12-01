@@ -42,4 +42,5 @@ def test_preserved_annotation_export_formats():
 def test_shell_registers_annotation_page():
     shell = (ROOT / "ui" / "qt6" / "shell.py").read_text(encoding="utf-8")
     assert "AnnotationPageQt6" in shell
-    assert '_add_page("annotation"' in shell
+    from qt6_contract_helpers import assert_page_registered
+    assert_page_registered("annotation", "pages.annotation.page_qt6", "AnnotationPageQt6", "annotation_page", "annotation")
